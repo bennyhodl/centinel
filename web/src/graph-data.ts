@@ -123,8 +123,8 @@ function hashOf(text: string): number {
  * sources sit on a ring and each host starts beside the sources that link to it, which
  * gives the force layout a short way to go.
  */
-export function toGraphology(view: Shown, palette: Palette, kept: Map<string, { x: number; y: number }> = new Map()): Drawn {
-  const graph = new Graph<NodeAttributes, EdgeAttributes>({ multi: false, type: 'directed' })
+export function fillGraphology(graph: Drawn, view: Shown, palette: Palette, kept: Map<string, { x: number; y: number }> = new Map()): Drawn {
+  graph.clear()
   const sources = view.nodes.filter(node => node.kind === 'source' || node.kind === 'appearance')
   const at = new Map<string, { x: number; y: number }>()
   sources.forEach((node, index) => {
@@ -132,7 +132,11 @@ export function toGraphology(view: Shown, palette: Palette, kept: Map<string, { 
     at.set(node.id, kept.get(node.id) ?? { x: Math.cos(angle), y: Math.sin(angle) })
   })
   const linkedFrom = new Map<string, string[]>()
-  view.edges.forEach(edge => linkedFrom.set(edge.to, [...(linkedFrom.get(edge.to) ?? []), edge.from]))
+  for (const edge of view.edges) {
+    let list = linkedFrom.get(edge.to)
+    if (!list) { list = []; linkedFrom.set(edge.to, list) }
+    list.push(edge.from)
+  }
 
   for (const node of view.nodes) {
     let position = view.positions?.[node.id] ?? kept.get(node.id) ?? at.get(node.id)
@@ -152,6 +156,10 @@ export function toGraphology(view: Shown, palette: Palette, kept: Map<string, { 
     graph.addEdge(edge.from, edge.to, { size: widthOf(edge.pages), color: palette.rule, pages: edge.pages, links: edge.links })
   }
   return graph
+}
+
+export function toGraphology(view: Shown, palette: Palette, kept: Map<string, { x: number; y: number }> = new Map()): Drawn {
+  return fillGraphology(new Graph<NodeAttributes, EdgeAttributes>({ multi: false, type: 'directed' }), view, palette, kept)
 }
 
 /** Every position the graph holds, to carry across a refetch. */

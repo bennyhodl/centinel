@@ -13,14 +13,16 @@ const shell = await readFile('web-dist/index.html', 'utf8')
 const unlinked = (await readdir('web-dist/assets')).filter(name => name.endsWith('.css') && !shell.includes(`/assets/${name}`))
 if (unlinked.length) throw new Error(`the shell does not link ${unlinked.join(', ')}; import that CSS from web/src/styles.css`)
 
-// Every script and stylesheet also ships compressed, beside itself as `<name>.br`. The
-// work is done once here, at the highest quality, so serving one costs no CPU. The
-// gateway hands a browser that takes brotli the `.br` file under the plain name.
+// Every script, stylesheet, and the HTML shell also ship compressed, beside themselves as
+// `<name>.br`. The work is done once here, at the highest quality, so serving one costs no
+// CPU. The gateway hands a browser that takes brotli the `.br` file under the plain name.
 const compress = promisify(brotliCompress)
-for (const name of (await readdir('web-dist/assets')).filter(name => /\.(js|css)$/.test(name))) {
-  const plain = await readFile(`web-dist/assets/${name}`)
-  await writeFile(`web-dist/assets/${name}.br`, await compress(plain, { params: { [constants.BROTLI_PARAM_QUALITY]: constants.BROTLI_MAX_QUALITY, [constants.BROTLI_PARAM_SIZE_HINT]: plain.length } }))
-}
+const assetNames = (await readdir('web-dist/assets')).filter(name => /\.(js|css)$/.test(name))
+const targets = ['web-dist/index.html', ...assetNames.map(name => `web-dist/assets/${name}`)]
+await Promise.all(targets.map(async file => {
+  const plain = await readFile(file)
+  await writeFile(`${file}.br`, await compress(plain, { params: { [constants.BROTLI_PARAM_QUALITY]: constants.BROTLI_MAX_QUALITY, [constants.BROTLI_PARAM_SIZE_HINT]: plain.length } }))
+}))
 
 // Ship the Start server with the Rust binary; Node builtins are the only externals.
 const { build } = await import('esbuild')

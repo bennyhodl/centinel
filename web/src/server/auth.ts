@@ -20,7 +20,7 @@ export async function createIdentity(root: string, origin: string) {
   const databasePath = join(root, 'auth.sqlite')
   const db = new DatabaseSync(databasePath)
   chmodSync(databasePath, 0o600)
-  db.exec('PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000;')
+  db.exec('PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL; PRAGMA temp_store = MEMORY; PRAGMA cache_size = -16000; PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000;')
   const options = {
     appName: 'Centinel',
     baseURL: origin,
@@ -28,7 +28,7 @@ export async function createIdentity(root: string, origin: string) {
     database: db,
     trustedOrigins: [origin],
     advanced: { disableOriginCheck: false, ipAddress: { ipAddressHeaders: ['x-centinel-client-ip'] } },
-    rateLimit: { enabled: true, storage: 'database', window: 60, max: 100 },
+    rateLimit: { enabled: true, storage: 'memory', window: 60, max: 100 },
     emailAndPassword: { enabled: true, minPasswordLength: 12 },
     user: { additionalFields: {
       role: { type: 'string', required: true, defaultValue: 'user', input: false },
@@ -62,12 +62,41 @@ export async function createIdentity(root: string, origin: string) {
   `)
   const auth = betterAuth(options)
   await (await auth.$context).checkSchema?.()
+  const memberStmt = db.prepare('SELECT id, name, email, image, role, access FROM user WHERE id = ?')
   function member(id: string): Account | undefined {
-    return db.prepare('SELECT id, name, email, image, role, access FROM user WHERE id = ?').get(id) as Account | undefined
+    return memberStmt.get(id) as Account | undefined
+  }
+  const SESSION_TTL_MS = 15_000
+  const SESSION_CACHE_MAX = 1024
+  const sessionCache = new Map<string, { account: Account | undefined; expiresAt: number }>()
+  function sessionCookieKey(request: Request): string | undefined {
+    const raw = request.headers.get('cookie')
+    if (!raw) return undefined
+    for (const part of raw.split(';')) {
+      const trimmed = part.trim()
+      if (trimmed.startsWith('better-auth.session_token=') || trimmed.startsWith('__Secure-better-auth.session_token=')) {
+        return trimmed
+      }
+    }
+    return undefined
+  }
+  function invalidateSessions(userId?: string) {
+    if (!userId) { sessionCache.clear(); return }
+    for (const [key, entry] of sessionCache) {
+      if (entry.account?.id === userId) sessionCache.delete(key)
+    }
   }
   async function session(request: Request) {
+    const tokenKey = sessionCookieKey(request)
+    if (!tokenKey) return undefined
+    const now = Date.now()
+    const cached = sessionCache.get(tokenKey)
+    if (cached && cached.expiresAt > now) return cached.account
     const result = await auth.api.getSession({ headers: request.headers })
-    return result ? member(result.user.id) : undefined
+    const account = result ? member(result.user.id) : undefined
+    if (sessionCache.size >= SESSION_CACHE_MAX) sessionCache.clear()
+    sessionCache.set(tokenKey, { account, expiresAt: now + SESSION_TTL_MS })
+    return account
   }
-  return { auth, db, member, session }
+  return { auth, db, member, session, invalidateSessions }
 }

@@ -205,6 +205,7 @@ pub fn page_routes<S: Clone + Send + Sync + 'static>() -> Router<S> {
     Router::new()
         .route("/web", get(web_ui))
         .route("/web/", get(web_ui))
+        .route("/web/index.html.br", get(web_ui_br))
         .route("/web/{*path}", get(web_ui))
         .route("/web/assets/{*path}", get(web_asset))
 }
@@ -228,6 +229,7 @@ pub(crate) fn router_with_schedules(
         .route("/health", get(|| async { "ok" }))
         .merge(page_routes())
         .route("/workspace/documents", get(workspace_documents))
+        .route("/workspace/counts", get(workspace_counts))
         .route("/workspace/system", get(workspace_system))
         .route("/workspace/document", get(workspace_document))
         .route("/workspace/original", get(workspace_original))
@@ -318,6 +320,18 @@ async fn web_ui() -> Response {
     }
 }
 
+/// The pre-compressed brotli copy of the SPA shell, served raw to the Node gateway so it
+/// can cache and stream it without per-request compression.
+async fn web_ui_br() -> Response {
+    use axum::http::header;
+    match asset("/web/index.html.br") {
+        Some((_, bytes)) => {
+            ([(header::CONTENT_TYPE, "application/octet-stream")], bytes).into_response()
+        }
+        None => StatusCode::NOT_FOUND.into_response(),
+    }
+}
+
 /// A script, stylesheet, font or image of the page. Vite names each by a hash of its
 /// content, so a name never changes what it holds and a browser keeps it for good: a
 /// second visit fetches the shell and nothing else. The gateway serves the `.br` copy the
@@ -346,11 +360,157 @@ async fn workspace_documents(
     workspace_read(ctx, move |workspace| workspace.documents(query)).await
 }
 
+/// Lightweight badge counts for the workspace sidebar: one fast request instead of five
+/// page-sized queries on every page load.
+async fn workspace_counts(
+    State(ctx): State<Arc<Ctx>>,
+    axum::Extension(role): axum::Extension<crate::access::Role>,
+) -> Response {
+    let admin = matches!(role, crate::access::Role::Admin);
+    let sources_count = if admin {
+        centinel_core::catalog::Sources::new(&ctx.store)
+            .list()
+            .await
+            .map(|list| list.iter().filter(|s| !s.is_removed()).count())
+            .unwrap_or(0)
+    } else {
+        0
+    };
+    match tokio::task::spawn_blocking(move || Workspace::new(&ctx.store).counts(admin)).await {
+        Ok(Ok(counts)) => {
+            let body = if admin {
+                json!({
+                    "documents": counts.documents,
+                    "questions": counts.questions,
+                    "sources": sources_count,
+                    "runs": counts.runs_total,
+                    "running_runs": counts.runs_active,
+                    "review_band": counts.review_band,
+                })
+            } else {
+                json!({
+                    "documents": counts.documents,
+                    "questions": counts.questions,
+                })
+            };
+            Json(body).into_response()
+        }
+        Ok(Err(error)) => workspace_error(error),
+        Err(stopped) => workspace_error(anyhow::anyhow!("the read did not finish: {stopped}")),
+    }
+}
+
+fn etag_matches(headers: &HeaderMap, etag: &str) -> bool {
+    let Some(raw) = headers
+        .get(axum::http::header::IF_NONE_MATCH)
+        .and_then(|v| v.to_str().ok())
+    else {
+        return false;
+    };
+    raw.split(',').any(|part| {
+        let trimmed = part.trim().trim_start_matches("W/");
+        trimmed == "*" || trimmed == etag
+    })
+}
+
+/// Parses a single HTTP `Range: bytes=…` header against `total` bytes (RFC 9110).
+/// Returns `Ok(Some((start, end_inclusive)))`, `Ok(None)` when absent or syntactically
+/// malformed/unsupported (serve 200), or `Err(())` when syntactically valid but
+/// unsatisfiable (serve 416).
+fn parse_byte_range(headers: &HeaderMap, total: u64) -> Result<Option<(u64, u64)>, ()> {
+    let Some(raw) = headers
+        .get(axum::http::header::RANGE)
+        .and_then(|v| v.to_str().ok())
+    else {
+        return Ok(None);
+    };
+    let Some(spec) = raw.trim().strip_prefix("bytes=") else {
+        return Ok(None);
+    };
+    if spec.contains(',') {
+        return Ok(None);
+    }
+    let Some((start_s, end_s)) = spec.split_once('-') else {
+        return Ok(None);
+    };
+    let (start, end) = if start_s.is_empty() {
+        let Ok(suffix) = end_s.parse::<u64>() else {
+            return Ok(None);
+        };
+        if total == 0 || suffix == 0 {
+            return Err(());
+        }
+        (total.saturating_sub(suffix), total - 1)
+    } else {
+        let Ok(start) = start_s.parse::<u64>() else {
+            return Ok(None);
+        };
+        let end = if end_s.is_empty() {
+            if total == 0 || start >= total {
+                return Err(());
+            }
+            total - 1
+        } else {
+            let Ok(parsed) = end_s.parse::<u64>() else {
+                return Ok(None);
+            };
+            if parsed < start {
+                return Ok(None);
+            }
+            if total == 0 || start >= total {
+                return Err(());
+            }
+            parsed.min(total - 1)
+        };
+        (start, end)
+    };
+    Ok(Some((start, end)))
+}
+
 async fn workspace_document(
     State(ctx): State<Arc<Ctx>>,
+    headers: HeaderMap,
     Query(query): Query<ReadQuery>,
 ) -> Response {
-    workspace_response(Workspace::new(&ctx.store).read(query).await)
+    use axum::http::header;
+    let ws = Workspace::new(&ctx.store);
+    // Fast metadata-only 304 path: when `If-None-Match` is sent, verify `(derived_sha,
+    // excluded)` in SQLite without reading or hashing the derived text blob on disk.
+    if headers.contains_key(header::IF_NONE_MATCH)
+        && let Ok(Some((derived_sha, excluded))) = ws.read_etag(&query).await
+    {
+        let etag = format!("\"{derived_sha}-{}\"", u8::from(excluded));
+        if etag_matches(&headers, &etag) {
+            return (
+                StatusCode::NOT_MODIFIED,
+                [
+                    (header::ETAG, etag),
+                    (
+                        header::CACHE_CONTROL,
+                        "private, max-age=60, stale-while-revalidate=3600".to_string(),
+                    ),
+                ],
+            )
+                .into_response();
+        }
+    }
+    match ws.read(query).await {
+        Ok(doc) => {
+            let etag = format!("\"{}-{}\"", doc.derived_sha, u8::from(doc.excluded));
+            (
+                [
+                    (header::ETAG, etag),
+                    (
+                        header::CACHE_CONTROL,
+                        "private, max-age=60, stale-while-revalidate=3600".to_string(),
+                    ),
+                ],
+                Json(doc),
+            )
+                .into_response()
+        }
+        Err(error) => workspace_error(error),
+    }
 }
 
 #[derive(serde::Deserialize)]
@@ -365,24 +525,219 @@ struct OriginalQuery {
 
 /// A document's original bytes, for the reader to show and to save.
 ///
+/// Streams directly from disk with `ETag`/`304` and HTTP `Range`/`206` support so large
+/// PDFs open page 1 immediately without buffering or re-hashing the whole file in memory.
+///
 /// Collected HTML is another site's page served from this origin, beside the workspace's
 /// writes, so nothing served here may run: every response carries a sandbox policy and
 /// `nosniff`. A PDF is the one exception, because the browser's own viewer will not open
 /// a sandboxed document, and a PDF viewer runs no page script on this origin.
 async fn workspace_original(
     State(ctx): State<Arc<Ctx>>,
+    headers: HeaderMap,
     Query(query): Query<OriginalQuery>,
 ) -> Response {
+    use axum::body::Body;
     use axum::http::header;
     use centinel_core::content::ContentKind;
+    use tokio::io::{AsyncReadExt, AsyncSeekExt};
 
+    // Require revalidation so a signed-out browser cannot serve cached originals without
+    // auth; valid sessions get a 0-byte 304 via the strong blob-SHA ETag.
+    const ORIGINAL_CACHE: &str = "private, no-cache";
+
+    // Fast path for full 64-hex blob SHAs that are in `centinel.db`: resolves the URL,
+    // kind, and filename in <1ms via `placement_by_blob` and streams bytes from disk.
+    let fast_hit = if query.blob.len() == 64 && query.blob.bytes().all(|b| b.is_ascii_hexdigit()) {
+        if let Ok(index_path) = ctx.store.require_index() {
+            let blob = query.blob.clone();
+            let source = query.source.clone();
+            tokio::task::spawn_blocking(move || {
+                centinel_core::index::Index::open(index_path)
+                    .ok()
+                    .and_then(|idx| {
+                        idx.placement_by_blob(&blob, source.as_deref())
+                            .ok()
+                            .flatten()
+                    })
+            })
+            .await
+            .ok()
+            .flatten()
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+
+    if let Some((_, resource, blob_sha, tool)) = fast_hit {
+        let etag = format!("\"{blob_sha}\"");
+        if etag_matches(&headers, &etag) {
+            return (
+                StatusCode::NOT_MODIFIED,
+                [
+                    (header::ETAG, etag),
+                    (header::CACHE_CONTROL, ORIGINAL_CACHE.to_string()),
+                    (header::ACCEPT_RANGES, "bytes".to_string()),
+                ],
+            )
+                .into_response();
+        }
+        let sha = match centinel_core::domain::BlobSha::from_hex(&blob_sha) {
+            Ok(sha) => sha,
+            Err(error) => return workspace_error(error.into()),
+        };
+        let path = ctx.store.blob_path_of(&sha);
+        let mut file = match tokio::fs::File::open(&path).await {
+            Ok(f) => f,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                return workspace_error(centinel_core::store::StoreError::BlobNotFound(sha).into());
+            }
+            Err(error) => return workspace_error(error.into()),
+        };
+        let total = match file.metadata().await {
+            Ok(m) => m.len(),
+            Err(error) => return workspace_error(error.into()),
+        };
+
+        // Sniff only the first 4 KB to classify kind & filename without reading the whole file.
+        let sniff_len = (total as usize).min(centinel_core::content::SNIFF_BYTES);
+        let mut head_buf = vec![0u8; sniff_len];
+        if sniff_len > 0
+            && let Err(error) = file.read_exact(&mut head_buf).await
+        {
+            return workspace_error(error.into());
+        }
+        let mut meta = std::collections::BTreeMap::new();
+        meta.insert("url".to_string(), resource.clone());
+        let mut kind = ContentKind::classify(&meta, &head_buf);
+        if kind == ContentKind::Other
+            && centinel_core::extract::Reader::named(&tool)
+                .map(centinel_core::extract::Reader::reads)
+                == Some("spreadsheet")
+            && !head_buf.contains(&0)
+        {
+            kind = ContentKind::Csv;
+        }
+        let head16 = &head_buf[..head_buf.len().min(16)];
+        let filename = centinel_core::materialize::relative_path(&resource, kind, head16)
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_else(|| "document".into());
+        let content_type = ContentKind::declared_type_for_path(std::path::Path::new(&filename))
+            .map(str::to_string)
+            .unwrap_or_else(|| "application/octet-stream".to_string());
+        let name: String = filename
+            .chars()
+            .filter(|c| c.is_ascii_graphic() || *c == ' ')
+            .filter(|c| *c != '"' && *c != '\\')
+            .collect();
+        let disposition = format!(
+            "{}; filename=\"{name}\"",
+            if query.download {
+                "attachment"
+            } else {
+                "inline"
+            }
+        );
+
+        let range = match parse_byte_range(&headers, total) {
+            Ok(r) => r,
+            Err(()) => {
+                return (
+                    StatusCode::RANGE_NOT_SATISFIABLE,
+                    [(header::CONTENT_RANGE, format!("bytes */{total}"))],
+                )
+                    .into_response();
+            }
+        };
+        let (status, start, len) = match range {
+            Some((s, e)) => (StatusCode::PARTIAL_CONTENT, s, e - s + 1),
+            None => (StatusCode::OK, 0, total),
+        };
+        if let Err(error) = file.seek(std::io::SeekFrom::Start(start)).await {
+            return workspace_error(error.into());
+        }
+        let stream = async_stream::stream! {
+            let mut remaining = len;
+            let mut buf = vec![0u8; 64 * 1024];
+            while remaining > 0 {
+                let to_read = (remaining as usize).min(buf.len());
+                match file.read(&mut buf[..to_read]).await {
+                    Ok(0) => break,
+                    Ok(n) => {
+                        remaining -= n as u64;
+                        yield Ok::<axum::body::Bytes, std::io::Error>(
+                            axum::body::Bytes::copy_from_slice(&buf[..n]),
+                        );
+                    }
+                    Err(e) => {
+                        yield Err(e);
+                        break;
+                    }
+                }
+            }
+        };
+        let mut response = (status, Body::from_stream(stream)).into_response();
+        let h = response.headers_mut();
+        if let Ok(v) = content_type.parse() {
+            h.insert(header::CONTENT_TYPE, v);
+        }
+        if let Ok(v) = disposition.parse() {
+            h.insert(header::CONTENT_DISPOSITION, v);
+        }
+        h.insert(
+            header::X_CONTENT_TYPE_OPTIONS,
+            axum::http::HeaderValue::from_static("nosniff"),
+        );
+        h.insert(
+            header::CACHE_CONTROL,
+            axum::http::HeaderValue::from_static(ORIGINAL_CACHE),
+        );
+        h.insert(
+            header::ACCEPT_RANGES,
+            axum::http::HeaderValue::from_static("bytes"),
+        );
+        if let Ok(v) = etag.parse() {
+            h.insert(header::ETAG, v);
+        }
+        if let Ok(v) = len.to_string().parse() {
+            h.insert(header::CONTENT_LENGTH, v);
+        }
+        if let Some((s, e)) = range
+            && let Ok(v) = format!("bytes {s}-{e}/{total}").parse()
+        {
+            h.insert(header::CONTENT_RANGE, v);
+        }
+        if kind != ContentKind::Pdf {
+            h.insert(
+                header::CONTENT_SECURITY_POLICY,
+                axum::http::HeaderValue::from_static("sandbox"),
+            );
+        }
+        return response;
+    }
+
+    // Slow/short-SHA fallback via `ops::original` (also supports ETag & Range).
     let doc = match centinel_core::ops::original(&ctx, &query.blob, query.source.as_deref()).await {
         Ok(doc) => doc,
         Err(error) => return workspace_error(error),
     };
+    let etag = format!("\"{}\"", doc.blob_sha);
+    if etag_matches(&headers, &etag) {
+        return (
+            StatusCode::NOT_MODIFIED,
+            [
+                (header::ETAG, etag),
+                (header::CACHE_CONTROL, ORIGINAL_CACHE.to_string()),
+                (header::ACCEPT_RANGES, "bytes".to_string()),
+            ],
+        )
+            .into_response();
+    }
     let content_type = doc
         .media_type
-        .clone()
         .or_else(|| {
             ContentKind::declared_type_for_path(std::path::Path::new(&doc.filename))
                 .map(str::to_string)
@@ -402,15 +757,42 @@ async fn workspace_original(
             "inline"
         }
     );
+    let total = doc.bytes.len() as u64;
+    let range = match parse_byte_range(&headers, total) {
+        Ok(r) => r,
+        Err(()) => {
+            return (
+                StatusCode::RANGE_NOT_SATISFIABLE,
+                [(header::CONTENT_RANGE, format!("bytes */{total}"))],
+            )
+                .into_response();
+        }
+    };
+    let (status, payload) = match range {
+        Some((s, e)) => (
+            StatusCode::PARTIAL_CONTENT,
+            doc.bytes[s as usize..=e as usize].to_vec(),
+        ),
+        None => (StatusCode::OK, doc.bytes),
+    };
     let mut response = (
+        status,
         [
             (header::CONTENT_TYPE, content_type),
             (header::CONTENT_DISPOSITION, disposition),
             (header::X_CONTENT_TYPE_OPTIONS, "nosniff".to_string()),
+            (header::CACHE_CONTROL, ORIGINAL_CACHE.to_string()),
+            (header::ACCEPT_RANGES, "bytes".to_string()),
+            (header::ETAG, etag),
         ],
-        doc.bytes,
+        payload,
     )
         .into_response();
+    if let Some((s, e)) = range
+        && let Ok(v) = format!("bytes {s}-{e}/{total}").parse()
+    {
+        response.headers_mut().insert(header::CONTENT_RANGE, v);
+    }
     if doc.kind != ContentKind::Pdf {
         response.headers_mut().insert(
             header::CONTENT_SECURITY_POLICY,
@@ -450,10 +832,10 @@ async fn workspace_system(State(ctx): State<Arc<Ctx>>) -> Response {
 }
 
 async fn workspace_questions(State(ctx): State<Arc<Ctx>>) -> Response {
-    match Workspace::new(&ctx.store).questions() {
-        Ok(questions) => Json(json!({ "questions": questions })).into_response(),
-        Err(error) => workspace_error(error),
-    }
+    workspace_read(ctx, |workspace| {
+        Ok(json!({ "questions": workspace.questions()? }))
+    })
+    .await
 }
 
 async fn workspace_review_queue(
@@ -485,13 +867,20 @@ struct SpendQuery {
 }
 
 async fn workspace_spend(State(ctx): State<Arc<Ctx>>, Query(query): Query<SpendQuery>) -> Response {
-    workspace_response(
-        query
-            .since
-            .parse::<jiff::Timestamp>()
-            .with_context(|| format!("`since` is not a timestamp: {}", query.since))
-            .and_then(|since| centinel_core::spend::summary(&ctx.store, since)),
-    )
+    let since = match query
+        .since
+        .parse::<jiff::Timestamp>()
+        .with_context(|| format!("`since` is not a timestamp: {}", query.since))
+    {
+        Ok(since) => since,
+        Err(error) => return workspace_error(error),
+    };
+    match tokio::task::spawn_blocking(move || centinel_core::spend::summary(&ctx.store, since))
+        .await
+    {
+        Ok(result) => workspace_response(result),
+        Err(stopped) => workspace_error(anyhow::anyhow!("the read did not finish: {stopped}")),
+    }
 }
 
 async fn workspace_prices() -> Response {
@@ -598,8 +987,7 @@ async fn workspace_classify_plan(
     State(ctx): State<Arc<Ctx>>,
     Query(query): Query<PlanQuery>,
 ) -> Response {
-    let workspace = Workspace::new(&ctx.store);
-    let plan = (|| {
+    workspace_read(ctx, move |workspace| {
         let ids: Vec<String> = query
             .questions
             .split(',')
@@ -629,8 +1017,8 @@ async fn workspace_classify_plan(
             &questions,
             &query.model,
         )
-    })();
-    workspace_response(plan)
+    })
+    .await
 }
 
 #[derive(serde::Deserialize)]
@@ -1464,5 +1852,31 @@ mod tests {
             &headers,
             Some("https://box.tailnet.ts.net")
         ));
+    }
+
+    #[test]
+    fn byte_range_and_etag_matching_handle_standard_cases() {
+        let mut headers = HeaderMap::new();
+        assert_eq!(parse_byte_range(&headers, 100), Ok(None));
+
+        headers.insert("range", "bytes=0-9".parse().unwrap());
+        assert_eq!(parse_byte_range(&headers, 100), Ok(Some((0, 9))));
+
+        headers.insert("range", "bytes=90-".parse().unwrap());
+        assert_eq!(parse_byte_range(&headers, 100), Ok(Some((90, 99))));
+
+        headers.insert("range", "bytes=-15".parse().unwrap());
+        assert_eq!(parse_byte_range(&headers, 100), Ok(Some((85, 99))));
+
+        headers.insert("range", "bytes=100-110".parse().unwrap());
+        assert_eq!(parse_byte_range(&headers, 100), Err(()));
+
+        headers.insert("range", "bytes=abc".parse().unwrap());
+        assert_eq!(parse_byte_range(&headers, 100), Ok(None));
+
+        headers.insert("if-none-match", "W/\"abc\", \"def\"".parse().unwrap());
+        assert!(etag_matches(&headers, "\"abc\""));
+        assert!(etag_matches(&headers, "\"def\""));
+        assert!(!etag_matches(&headers, "\"xyz\""));
     }
 }

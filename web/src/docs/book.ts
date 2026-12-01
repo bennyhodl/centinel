@@ -2,8 +2,10 @@
 // text, so the page a reader sees is the file itself and nothing hosts a second copy.
 // SUMMARY.md gives the order and the groups.
 
-const sources = import.meta.glob<string>('./**/*.md', { query: '?raw', import: 'default', eager: true })
-const files = new Map(Object.entries(sources).map(([path, text]) => [path.slice('./'.length), text]))
+import summaryMarkdown from './SUMMARY.md?raw'
+
+const sourceLoaders = import.meta.glob<string>(['./**/*.md', '!./SUMMARY.md'], { query: '?raw', import: 'default' })
+const loaders = new Map(Object.entries(sourceLoaders).map(([path, load]) => [path.slice('./'.length), load]))
 const images = import.meta.glob<string>('./assets/*', { import: 'default', eager: true })
 const assets = new Map(Object.entries(images).map(([path, url]) => [path.slice('./'.length), url]))
 
@@ -39,15 +41,20 @@ export function parseSummary(markdown: string): Part[] {
   return parts.filter(section => section.pages.length > 0)
 }
 
-export const parts = parseSummary(files.get('SUMMARY.md') ?? '')
+export const parts = parseSummary(summaryMarkdown)
 export const pages = parts.flatMap(part => part.pages)
 
 export function pageAt(slug: string): Page | undefined {
   return pages.find(page => page.slug === slug)
 }
 
-export function sourceOf(path: string): string | undefined {
-  return files.get(path)
+export function hasSource(path: string): boolean {
+  return loaders.has(path)
+}
+
+export async function loadSource(path: string): Promise<string | undefined> {
+  const load = loaders.get(path)
+  return load ? await load() : undefined
 }
 
 const BASE = 'https://book.invalid/'

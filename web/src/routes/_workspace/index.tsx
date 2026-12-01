@@ -1,4 +1,4 @@
-import React, { useState } from 'react'
+import React, { useEffect, useRef, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { Link, createFileRoute, stripSearchParams, type SearchSchemaInput } from '@tanstack/react-router'
 import { ArrowUp, ChevronDown, ChevronLeft, ChevronRight, X } from 'lucide-react'
@@ -8,7 +8,7 @@ import { characters, compact, number, tail } from '../../format'
 import { SourceIcon } from '../../host-icon'
 import { classificationBadges, classifierOptions, hasScores } from '../../policy'
 import { queries } from '../../queries'
-import { DocumentLink, documentTransition, Empty, ErrorBox, shortSha } from '../../ui'
+import { DocumentLink, documentTransitionName, Empty, ErrorBox, shortSha } from '../../ui'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
@@ -193,22 +193,30 @@ function PanelTitle({ kind, children }: { kind: Tone; children: React.ReactNode 
 }
 
 function ClassifierPanel({ search, set, classifiers, facets }: { search: Search; set: Set; classifiers: Array<[string, string]>; facets?: CorpusFacets }) {
+  const [minDraft, setMinDraft] = useState(search.minScore)
+  const [maxDraft, setMaxDraft] = useState(search.maxScore)
+  useEffect(() => { setMinDraft(search.minScore); setMaxDraft(search.maxScore) }, [search.classifier, search.minScore, search.maxScore])
+  useEffect(() => {
+    if (minDraft === search.minScore && maxDraft === search.maxScore) return
+    const timer = setTimeout(() => set({ minScore: minDraft, maxScore: maxDraft, page: 1 }), 250)
+    return () => clearTimeout(timer)
+  }, [minDraft, maxDraft, search.minScore, search.maxScore, set])
   return <div className="grid gap-1">
     <PanelTitle kind="classifier">Classifiers · score range</PanelTitle>
     <div className="grid max-h-96 gap-1 overflow-y-auto">
       {classifiers.map(([key, label]) => {
         const bins = facets?.scores[key]
         const active = key === search.classifier
-        const lo = Number(search.minScore) || 0, hi = search.maxScore === '' ? 1 : Number(search.maxScore)
+        const lo = Number(active ? minDraft : search.minScore) || 0, hi = (active ? maxDraft : search.maxScore) === '' ? 1 : Number(active ? maxDraft : search.maxScore)
         return <div key={key} className={`grid gap-2 rounded-lg px-2 py-2 ${active ? 'bg-flame-wash shadow-[inset_0_0_0_1px_var(--flame-line)]' : 'hover:bg-hover'}`}>
           <button type="button" className="flex items-baseline justify-between gap-2 text-left" onClick={() => set(active ? { classifier: '', page: 1 } : { classifier: key, page: 1 })}>
             <span className={`truncate text-sm ${active ? 'font-semibold' : ''}`}>{label}</span>
-            <span className="shrink-0 font-mono text-xs text-muted-foreground">{active ? `${search.minScore || '0'} – ${search.maxScore || '1'}` : bins ? compact(bins.reduce((a, b) => a + b, 0)) : ''}</span>
+            <span className="shrink-0 font-mono text-xs text-muted-foreground">{active ? `${minDraft || '0'} – ${maxDraft || '1'}` : bins ? compact(bins.reduce((a, b) => a + b, 0)) : ''}</span>
           </button>
           {bins && <Histogram bins={bins} from={active ? lo : 0} to={active ? hi : 1} active={active} />}
           {active && <div className="flex gap-2">
-            <Input aria-label="Lowest score" type="number" min="0" max="1" step="0.05" className="h-8 bg-background font-mono text-xs" value={search.minScore} onChange={event => set({ minScore: event.target.value, page: 1 })} />
-            <Input aria-label="Highest score" type="number" min="0" max="1" step="0.05" className="h-8 bg-background font-mono text-xs" placeholder="1" value={search.maxScore} onChange={event => set({ maxScore: event.target.value, page: 1 })} />
+            <Input aria-label="Lowest score" type="number" min="0" max="1" step="0.05" className="h-8 bg-background font-mono text-xs" value={minDraft} onChange={event => setMinDraft(event.target.value)} />
+            <Input aria-label="Highest score" type="number" min="0" max="1" step="0.05" className="h-8 bg-background font-mono text-xs" placeholder="1" value={maxDraft} onChange={event => setMaxDraft(event.target.value)} />
           </div>}
         </div>
       })}
@@ -266,6 +274,7 @@ function AddressPanel({ address, set }: { address: string; set: Set }) {
 
 /** One result. Without a document it is the same row with every data slot masked, so the page and its skeleton share one layout. */
 function ResultRow({ doc, questions }: { doc?: Document; questions: Question[] }) {
+  const titleRef = useRef<HTMLElement>(null)
   if (!doc) return <div aria-busy className="flex items-start gap-6 border-b py-4">
     <span className="grid min-w-0 flex-1 gap-1.5">
       <b className="text-[15px] leading-5 font-semibold"><Skeleton mask="City Council Regular Session — Minutes" /></b>
@@ -275,9 +284,11 @@ function ResultRow({ doc, questions }: { doc?: Document; questions: Question[] }
     <span className="w-16 pt-0.5 text-right font-mono text-xs"><Skeleton mask="a3f91c2" /></span>
   </div>
   const badges = classificationBadges(doc.classifications, questions).slice(0, 3)
-  return <div className={`group flex items-start gap-6 border-b py-4 ${doc.excluded ? 'opacity-55' : ''}`}>
+  const armTransition = () => { if (titleRef.current) titleRef.current.style.viewTransitionName = documentTransitionName(doc) }
+  const disarmTransition = () => { if (titleRef.current) titleRef.current.style.viewTransitionName = '' }
+  return <div className={`group flex items-start gap-6 border-b py-4 ${doc.excluded ? 'opacity-55' : ''}`} onPointerDown={armTransition} onMouseLeave={disarmTransition}>
     <DocumentLink doc={doc} className="grid min-w-0 flex-1 gap-1.5">
-      <b className="w-fit text-[15px] leading-5 font-semibold group-hover:underline" style={documentTransition(doc)}>{doc.title || tail(doc.resource)}</b>
+      <b ref={titleRef} className="w-fit text-[15px] leading-5 font-semibold group-hover:underline">{doc.title || tail(doc.resource)}</b>
       <span className="flex min-w-0 items-center gap-2 text-xs text-muted-foreground">
         <span className={`inline-flex shrink-0 items-center gap-1 rounded px-1.5 py-px font-medium ${tone.source.on}`}><SourceIcon source={doc.source} size={12} />{doc.source}</span>
         <span className="truncate">{doc.resource}</span>

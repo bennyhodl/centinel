@@ -345,9 +345,14 @@ pub async fn listed(ctx: &Ctx, only: Option<&str>) -> anyhow::Result<Vec<ListedS
     let summaries = crate::summary::Summaries::new(&ctx.store);
     // Each stage keeps its own account, and each is asked once for every source: the log's
     // summary for what was collected and read, the index and the vector table for the rest.
-    // The index is opened and dropped inside this block, never held across an await.
+    // SQLite runs on the blocking pool so Tokio worker threads stay responsive.
     let indexed = match ctx.store.require_index() {
-        Ok(path) => crate::index::Index::open(path)?.documents_by_source()?,
+        Ok(path) => {
+            tokio::task::spawn_blocking(move || {
+                crate::index::Index::open(path)?.documents_by_source()
+            })
+            .await??
+        }
         Err(_) => Default::default(),
     };
     let embedded = crate::summary::embedded(&ctx.store).await;

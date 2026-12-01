@@ -191,3 +191,19 @@ export function answered(question: Question, answers?: Record<string, number>) {
   const scored = outcomesOf(question).map(branch => [branch.label, probabilityOf(question, branch, answers)] as const).filter(([, p]) => p != null)
   return scored.sort((a, b) => (b[1] ?? 0) - (a[1] ?? 0))[0]?.[0]
 }
+
+/** The answers that matter for one document, in a few words. */
+export function answerSummary(questions: Question[], result: RunResult) {
+  if (result.error) return result.error
+  const parts: string[] = []
+  for (const question of questions) {
+    const outcome = result.outcomes?.[question.id]
+    if (isChoice(question)) {
+      const top = outcome?.top || result.choices?.[question.id]?.choice
+      if (top) parts.push(`${top} ${(result.answers[`${question.id}:${top}`] ?? 0).toFixed(2)}`)
+    } else if (outcome?.excluded || outcome?.review || outcome?.tags?.length) {
+      parts.push(`${question.id} ${(result.answers[question.id] ?? 0).toFixed(2)}`)
+    }
+  }
+  return parts.join(' · ') || 'nothing passed a threshold'
+}

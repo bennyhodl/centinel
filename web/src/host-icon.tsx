@@ -36,7 +36,7 @@ export function HostIcon({ host, size = 16, className }: { host: string; size?: 
  * arrives, or for a source it does not list, the source's own letter stands in.
  */
 export function SourceIcon({ source, size = 16, className }: { source: string; size?: number; className?: string }) {
-  const host = useQuery(queries.sourceHosts()).data?.[source]
+  const host = useQuery({ ...queries.sourceHosts(), select: hosts => hosts[source] }).data
   return host
     ? <HostIcon host={host} size={size} className={className} />
     : <span className={cn('inline-grid shrink-0', className)}><Monogram text={source} size={size} /></span>

@@ -21,7 +21,10 @@
 //! next query sees.
 
 use std::collections::{BTreeMap, HashMap};
-use std::path::Path;
+use std::ops::{Deref, DerefMut};
+use std::path::{Path, PathBuf};
+use std::sync::{LazyLock, Mutex};
+use std::time::Instant;
 
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
@@ -153,6 +156,8 @@ CREATE TABLE IF NOT EXISTS chunk (
 -- table scan into a temp b-tree sort, and `embed` pays that on every run, not just
 -- the first.
 CREATE INDEX IF NOT EXISTS chunk_by_chars ON chunk(chars, id, chunk_hash);
+-- Covers FTS5 rowid -> chunk_hash joins without reading `chunk.text` pages.
+CREATE INDEX IF NOT EXISTS chunk_id_hash ON chunk(id, chunk_hash);
 
 CREATE TABLE IF NOT EXISTS placement (
     chunk_hash  TEXT NOT NULL,
@@ -193,11 +198,188 @@ const PLACEMENT_INDEXES: &str = r#"
 CREATE INDEX IF NOT EXISTS placement_by_chunk   ON placement(chunk_hash);
 CREATE INDEX IF NOT EXISTS placement_by_source  ON placement(source);
 CREATE INDEX IF NOT EXISTS placement_by_derived ON placement(derived_sha);
+CREATE INDEX IF NOT EXISTS placement_by_blob    ON placement(blob_sha);
 
 -- Serves the resume predicate in `ops::build_index`. The primary key leads with
 -- `chunk_hash`, so it cannot answer "is this derived text already placed at this address".
 CREATE INDEX IF NOT EXISTS placement_by_address ON placement(source, resource, derived_sha);
 "#;
+
+/// Tuning PRAGMAs for SQLite connections on `centinel.db` and `workspace.db`: keep WAL
+/// commits at `NORMAL` on every connection (not just first-time schema creation), keep temp
+/// sorts/tables in RAM, cap per-connection cache to 16 MiB (paired with 256 MiB mmap so
+/// idle pooled connections stay light on memory-constrained hosts).
+pub(crate) fn apply_pragmas(conn: &Connection) {
+    let _ = conn.execute_batch(
+        "PRAGMA synchronous = NORMAL;
+         PRAGMA temp_store = MEMORY;
+         PRAGMA cache_size = -16384;
+         PRAGMA mmap_size = 268435456;",
+    );
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+struct FileId {
+    #[cfg(unix)]
+    dev: u64,
+    #[cfg(unix)]
+    ino: u64,
+    created_nanos: Option<u128>,
+}
+
+fn file_id(path: &Path) -> Option<FileId> {
+    let meta = std::fs::metadata(path).ok()?;
+    let created_nanos = meta
+        .created()
+        .ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|d| d.as_nanos());
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        Some(FileId {
+            dev: meta.dev(),
+            ino: meta.ino(),
+            created_nanos,
+        })
+    }
+    #[cfg(not(unix))]
+    {
+        Some(FileId { created_nanos })
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+struct PoolKey {
+    path: PathBuf,
+    file: FileId,
+    attached_path: Option<PathBuf>,
+    attached_file: Option<FileId>,
+}
+
+const MAX_POOLED_KEYS: usize = 6;
+const MAX_CONNS_PER_KEY: usize = 3;
+
+struct PoolBucket {
+    conns: Vec<Connection>,
+    last_used: Instant,
+}
+
+static SQLITE_POOL: LazyLock<Mutex<HashMap<PoolKey, PoolBucket>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
+
+/// A checked-out SQLite connection that returns to [`SQLITE_POOL`] on drop so the page
+/// cache and `prepare_cached` statements stay hot across requests.
+pub(crate) struct PooledConn {
+    key: Option<PoolKey>,
+    conn: Option<Connection>,
+}
+
+impl PooledConn {
+    pub(crate) fn owned(conn: Connection) -> Self {
+        Self {
+            key: None,
+            conn: Some(conn),
+        }
+    }
+
+    pub(crate) fn checkout(path: &Path, attached: Option<&Path>) -> Option<Self> {
+        let key = PoolKey {
+            path: path.to_path_buf(),
+            file: file_id(path)?,
+            attached_path: attached.map(Path::to_path_buf),
+            attached_file: match attached {
+                Some(p) => Some(file_id(p)?),
+                None => None,
+            },
+        };
+        let mut pool = SQLITE_POOL.lock().unwrap_or_else(|e| e.into_inner());
+        let bucket = pool.get_mut(&key)?;
+        let conn = bucket.conns.pop()?;
+        bucket.last_used = Instant::now();
+        Some(Self {
+            key: Some(key),
+            conn: Some(conn),
+        })
+    }
+
+    pub(crate) fn poolable(conn: Connection, path: &Path, attached: Option<&Path>) -> Self {
+        let key = file_id(path).and_then(|file| {
+            let attached_file = match attached {
+                Some(p) => Some(file_id(p)?),
+                None => None,
+            };
+            Some(PoolKey {
+                path: path.to_path_buf(),
+                file,
+                attached_path: attached.map(Path::to_path_buf),
+                attached_file,
+            })
+        });
+        Self {
+            key,
+            conn: Some(conn),
+        }
+    }
+}
+
+impl Deref for PooledConn {
+    type Target = Connection;
+    fn deref(&self) -> &Self::Target {
+        self.conn.as_ref().expect("PooledConn active before drop")
+    }
+}
+
+impl DerefMut for PooledConn {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        self.conn.as_mut().expect("PooledConn active before drop")
+    }
+}
+
+impl Drop for PooledConn {
+    fn drop(&mut self) {
+        let Some(conn) = self.conn.take() else {
+            return;
+        };
+        let Some(key) = self.key.take() else {
+            return;
+        };
+        if !conn.is_autocommit() {
+            return;
+        }
+        // Keep pooled connections clean of request-scoped temp tables.
+        let _ = conn.execute_batch(
+            "DROP TABLE IF EXISTS temp.matched_doc; DROP TABLE IF EXISTS temp.matched;",
+        );
+        // Only return if both the main file and attached file still exist with the same identity.
+        if file_id(&key.path).as_ref() != Some(&key.file) {
+            return;
+        }
+        if let Some(attached_path) = &key.attached_path
+            && file_id(attached_path).as_ref() != key.attached_file.as_ref()
+        {
+            return;
+        }
+        let mut pool = SQLITE_POOL.lock().unwrap_or_else(|e| e.into_inner());
+        if !pool.contains_key(&key)
+            && pool.len() >= MAX_POOLED_KEYS
+            && let Some(evict) = pool
+                .iter()
+                .min_by_key(|(_, b)| b.last_used)
+                .map(|(k, _)| k.clone())
+        {
+            pool.remove(&evict);
+        }
+        let bucket = pool.entry(key).or_insert_with(|| PoolBucket {
+            conns: Vec::new(),
+            last_used: Instant::now(),
+        });
+        bucket.last_used = Instant::now();
+        if bucket.conns.len() < MAX_CONNS_PER_KEY {
+            bucket.conns.push(conn);
+        }
+    }
+}
 
 /// The shape of `placement`'s primary key, and the only thing versioned here.
 ///
@@ -222,33 +404,101 @@ DELETE FROM meta WHERE key = 'workspace_decisions_fingerprint';
 "#;
 
 pub struct Index {
-    conn: Connection,
+    conn: PooledConn,
 }
 
 impl Index {
     /// Opens (and migrates) the index at `path`, with the workspace's live state attached
-    /// as `ws`.
+    /// as `ws`. Reuses a pooled connection when the database and attached workspace are
+    /// already current, keeping the 64 MiB page cache and prepared statements warm.
     pub fn open(path: impl AsRef<Path>) -> anyhow::Result<Self> {
         let path = path.as_ref();
+        let ws_path = path
+            .parent()
+            .map(|root| Store::at(root).workspace_db_path());
+        if let Some(root) = path.parent() {
+            let store = Store::at(root);
+            if let Some(conn) = PooledConn::checkout(path, ws_path.as_deref()) {
+                Classifications::ensure_ready(&store)?;
+                return Ok(Self { conn });
+            }
+        }
         let conn = Connection::open(path)?;
         // The web workspace and a rebuild share this file across processes; see
         // `workspace::open_index` for why a lock is waited on rather than failed on.
         conn.busy_timeout(crate::workspace::INDEX_BUSY_TIMEOUT)?;
-        conn.execute_batch(SCHEMA)?;
-        let index = Self { conn };
-        index.migrate()?;
+        apply_pragmas(&conn);
+        let index = Self {
+            conn: PooledConn::owned(conn),
+        };
+        if !index.is_current() {
+            index.conn.execute_batch(SCHEMA)?;
+            index.migrate()?;
+        }
         // The store root is the index file's directory; `Store` names the layout.
         if let Some(root) = path.parent() {
             Classifications::attach(&index.conn, &Store::at(root))?;
         }
+        let mut index = index;
+        if let Some(raw) = index.conn.conn.take() {
+            index.conn = PooledConn::poolable(raw, path, ws_path.as_deref());
+        }
         Ok(index)
+    }
+
+    /// True when the database is already at [`SCHEMA_VERSION`] with current indexes and no
+    /// retired projection tables left behind. Checking this with read-only queries avoids
+    /// taking a SQLite write lock (`DROP TABLE IF EXISTS`, `DELETE FROM meta`) on every
+    /// read-only open.
+    fn is_current(&self) -> bool {
+        let recorded: Option<i64> = self
+            .conn
+            .query_row(
+                "SELECT value FROM meta WHERE key = 'schema_version'",
+                [],
+                |r| r.get::<_, String>(0),
+            )
+            .optional()
+            .ok()
+            .flatten()
+            .and_then(|v| v.parse().ok());
+        if recorded != Some(SCHEMA_VERSION) {
+            return false;
+        }
+        let has_indexes: bool = self
+            .conn
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'index' AND name = 'placement_by_blob')
+                  AND EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'index' AND name = 'chunk_id_hash')",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap_or(false);
+        if !has_indexes {
+            return false;
+        }
+        let has_retired: bool = self
+            .conn
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM meta WHERE key = 'workspace_decisions_fingerprint')
+                 OR EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name IN (
+                    'workspace_exclusion','workspace_tag','workspace_classification',
+                    'workspace_current_key','workspace_required_question',
+                    'workspace_review','workspace_open_follow_up'))",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap_or(true);
+        !has_retired
     }
 
     /// An in-memory index, for tests, with an empty in-memory `ws` beside it.
     pub fn in_memory() -> anyhow::Result<Self> {
         let conn = Connection::open_in_memory()?;
         conn.execute_batch(SCHEMA)?;
-        let index = Self { conn };
+        let index = Self {
+            conn: PooledConn::owned(conn),
+        };
         index.migrate()?;
         Classifications::attach_in_memory(&index.conn)?;
         Ok(index)
@@ -279,6 +529,9 @@ impl Index {
 
         if recorded == Some(SCHEMA_VERSION) {
             self.conn.execute_batch(PLACEMENT_INDEXES)?;
+            self.conn.execute_batch(
+                "CREATE INDEX IF NOT EXISTS chunk_id_hash ON chunk(id, chunk_hash);",
+            )?;
             return Ok(());
         }
 
@@ -356,12 +609,56 @@ impl Index {
     /// How many documents of each source are in the index, by source id. A document is
     /// an address, whichever of its texts is placed.
     pub fn documents_by_source(&self) -> anyhow::Result<BTreeMap<String, usize>> {
-        let mut stmt = self.conn.prepare(
+        // When `workspace_document` is already built and clean, it holds one row per
+        // distinct `(source, resource)` with an index on `source` — an index-only scan
+        // instead of deduplicating millions of chunk placements.
+        let clean: Option<String> = self
+            .conn
+            .query_row(
+                "SELECT value FROM workspace_meta WHERE key = 'documents_dirty'",
+                [],
+                |r| r.get(0),
+            )
+            .ok();
+        let sql = if clean.as_deref() == Some("0") {
+            "SELECT source, COUNT(*) FROM workspace_document GROUP BY source"
+        } else {
             "SELECT source, COUNT(*) FROM (SELECT DISTINCT source, resource FROM placement)
-             GROUP BY source",
-        )?;
+             GROUP BY source"
+        };
+        let mut stmt = self.conn.prepare(sql)?;
         let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get::<_, i64>(1)? as usize)))?;
         Ok(rows.collect::<Result<_, _>>()?)
+    }
+
+    /// Fast index lookup of a placement matching a full `blob_sha` (and optional `source`).
+    /// Returns `(source, resource, blob_sha, tool)`.
+    pub fn placement_by_blob(
+        &self,
+        blob_sha: &str,
+        source: Option<&str>,
+    ) -> anyhow::Result<Option<(String, String, String, String)>> {
+        let row = match source {
+            Some(src) => self
+                .conn
+                .query_row(
+                    "SELECT source, resource, blob_sha, tool FROM placement
+                     WHERE blob_sha = ?1 AND source = ?2 LIMIT 1",
+                    params![blob_sha, src],
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+                )
+                .optional()?,
+            None => self
+                .conn
+                .query_row(
+                    "SELECT source, resource, blob_sha, tool FROM placement
+                     WHERE blob_sha = ?1 LIMIT 1",
+                    params![blob_sha],
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+                )
+                .optional()?,
+        };
+        Ok(row)
     }
 
     /// The chunk geometry this index's hashes were built with, if it has been recorded.
@@ -465,6 +762,11 @@ impl Index {
     }
 
     /// BM25 search over the chunks with a placement the filter admits.
+    ///
+    /// Takes top-K rowids from `chunk_fts` by `bm25` before joining `chunk` and checking
+    /// placements/exclusions so broad terms do not read hundreds of thousands of chunk text
+    /// pages. Widens automatically if the filter starves the candidate window, falling back
+    /// to an unbounded scan only if every widened window is still short.
     pub fn search(
         &self,
         query: &str,
@@ -472,35 +774,98 @@ impl Index {
         filter: &Filter<'_>,
     ) -> anyhow::Result<Vec<Hit>> {
         let match_expr = to_fts_query(query);
-        if match_expr.is_empty() {
+        if match_expr.is_empty() || limit == 0 {
             return Ok(Vec::new());
         }
 
-        let mut values: Vec<rusqlite::types::Value> = vec![match_expr.into()];
-        let admits = admits(filter, &mut values);
-        values.push((limit as i64).into());
-        // `bm25()` ranks ascending (more negative is better), which is a trap for every
-        // caller. Negate once, here.
-        let sql = format!(
-            "SELECT c.chunk_hash, c.text, -bm25(chunk_fts) AS score
-             FROM chunk_fts
-             JOIN chunk c ON c.id = chunk_fts.rowid
-             WHERE chunk_fts MATCH ?
-               AND EXISTS (SELECT 1 FROM placement p WHERE p.chunk_hash = c.chunk_hash{admits})
-             ORDER BY bm25(chunk_fts)
-             LIMIT ?"
-        );
+        let mut filter_values: Vec<rusqlite::types::Value> = Vec::new();
+        let admits = admits(filter, &mut filter_values);
 
-        let mut stmt = self.conn.prepare(&sql)?;
-        let rows = stmt.query_map(rusqlite::params_from_iter(values.iter()), |r| {
-            Ok((
-                r.get::<_, String>(0)?,
-                r.get::<_, String>(1)?,
-                r.get::<_, f64>(2)?,
-            ))
-        })?;
+        // When no narrow source/tag filter is active, take top-K FTS5 rowids by bm25 before
+        // touching `chunk.text` pages, widening at most once if exclusions shrink the window.
+        // Narrow filters go straight to the unbounded query so selective filters never pay
+        // redundant bounded passes.
+        let mut ranked: Vec<(String, String, f64)> = Vec::new();
+        let has_narrow_filter =
+            filter.source.is_some() || !filter.tags.is_empty() || !filter.not_tags.is_empty();
+        let mut solved = false;
 
-        let ranked = rows.collect::<Result<Vec<_>, _>>()?;
+        if !has_narrow_filter {
+            let bounded_sql = format!(
+                "WITH top_fts AS (
+                     SELECT rowid, bm25(chunk_fts) AS bm
+                     FROM chunk_fts
+                     WHERE chunk_fts MATCH ?
+                     ORDER BY bm25(chunk_fts)
+                     LIMIT ?
+                 )
+                 SELECT c.chunk_hash, c.text, -top_fts.bm AS score
+                 FROM top_fts
+                 JOIN chunk c ON c.id = top_fts.rowid
+                 WHERE EXISTS (SELECT 1 FROM placement p WHERE p.chunk_hash = c.chunk_hash{admits})
+                 ORDER BY top_fts.bm
+                 LIMIT ?"
+            );
+            let mut window = (limit.saturating_mul(4)).max(250);
+            for _ in 0..2 {
+                let mut values: Vec<rusqlite::types::Value> =
+                    Vec::with_capacity(filter_values.len() + 3);
+                values.push(match_expr.clone().into());
+                values.push((window as i64).into());
+                values.extend(filter_values.iter().cloned());
+                values.push((limit as i64).into());
+
+                let mut stmt = self.conn.prepare_cached(&bounded_sql)?;
+                let rows = stmt.query_map(rusqlite::params_from_iter(values.iter()), |r| {
+                    Ok((
+                        r.get::<_, String>(0)?,
+                        r.get::<_, String>(1)?,
+                        r.get::<_, f64>(2)?,
+                    ))
+                })?;
+                ranked = rows.collect::<Result<Vec<_>, _>>()?;
+                if ranked.len() >= limit {
+                    solved = true;
+                    break;
+                }
+                let raw_count: i64 = self.conn.query_row(
+                    "SELECT COUNT(*) FROM (SELECT 1 FROM chunk_fts WHERE chunk_fts MATCH ? LIMIT ?)",
+                    params![&match_expr, window as i64],
+                    |r| r.get(0),
+                )?;
+                if (raw_count as usize) < window {
+                    solved = true;
+                    break;
+                }
+                window = window.saturating_mul(8);
+            }
+        }
+
+        if !solved {
+            let mut values: Vec<rusqlite::types::Value> =
+                Vec::with_capacity(filter_values.len() + 2);
+            values.push(match_expr.into());
+            values.extend(filter_values);
+            values.push((limit as i64).into());
+            let sql = format!(
+                "SELECT c.chunk_hash, c.text, -bm25(chunk_fts) AS score
+                 FROM chunk_fts
+                 JOIN chunk c ON c.id = chunk_fts.rowid
+                 WHERE chunk_fts MATCH ?
+                   AND EXISTS (SELECT 1 FROM placement p WHERE p.chunk_hash = c.chunk_hash{admits})
+                 ORDER BY bm25(chunk_fts)
+                 LIMIT ?"
+            );
+            let mut stmt = self.conn.prepare_cached(&sql)?;
+            let rows = stmt.query_map(rusqlite::params_from_iter(values.iter()), |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, f64>(2)?,
+                ))
+            })?;
+            ranked = rows.collect::<Result<Vec<_>, _>>()?;
+        }
 
         // Hydrated in one query rather than one per row, under the same filter: a chunk
         // the filter admitted through one placement must not cite another the filter
@@ -660,6 +1025,46 @@ impl Index {
             r.get::<_, String>(0)
         })?;
         Ok(rows.collect::<Result<Vec<_>, _>>()?)
+    }
+
+    /// Batched tag lookup for several documents in a single SQL query.
+    pub fn document_tags_batch(
+        &self,
+        docs: &[DocumentId],
+    ) -> anyhow::Result<HashMap<DocumentId, Vec<String>>> {
+        let mut out: HashMap<DocumentId, Vec<String>> = HashMap::new();
+        if docs.is_empty() {
+            return Ok(out);
+        }
+        let mut values: Vec<rusqlite::types::Value> = Vec::with_capacity(docs.len() * 3);
+        let mut clauses = Vec::with_capacity(docs.len());
+        for doc in docs {
+            clauses.push("(source=? AND resource=? AND derived_sha=?)");
+            values.push(doc.source.clone().into());
+            values.push(doc.resource.clone().into());
+            values.push(doc.derived_sha.clone().into());
+        }
+        let sql = format!(
+            "SELECT DISTINCT source, resource, derived_sha, tag FROM ws.tag
+             WHERE {} ORDER BY tag",
+            clauses.join(" OR ")
+        );
+        let mut stmt = self.conn.prepare(&sql)?;
+        let rows = stmt.query_map(rusqlite::params_from_iter(values.iter()), |r| {
+            Ok((
+                DocumentId {
+                    source: r.get(0)?,
+                    resource: r.get(1)?,
+                    derived_sha: r.get(2)?,
+                },
+                r.get::<_, String>(3)?,
+            ))
+        })?;
+        for row in rows {
+            let (doc, tag) = row?;
+            out.entry(doc).or_default().push(tag);
+        }
+        Ok(out)
     }
 
     /// Where a chunk sits, everywhere the filter admits it.

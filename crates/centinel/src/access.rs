@@ -83,6 +83,7 @@ fn user_may_read(path: &str) -> bool {
     matches!(
         path,
         "/workspace/documents"
+            | "/workspace/counts"
             | "/workspace/document"
             | "/workspace/original"
             | "/workspace/questions"
@@ -163,6 +164,8 @@ mod tests {
             ("wrong", "admin", "/ops", "GET", 401),
             ("secret", "unknown", "/ops", "GET", 401),
             ("secret", "user", "/workspace/questions", "GET", 200),
+            ("secret", "user", "/workspace/counts", "GET", 200),
+            ("secret", "user", "/workspace/counts", "POST", 403),
             ("secret", "user", "/workspace/questions", "PUT", 403),
             ("secret", "user", "/workspace/runs", "POST", 403),
             ("secret", "user", "/workspace/jobs/events", "GET", 403),
@@ -214,6 +217,25 @@ mod tests {
                 .unwrap();
             let response = app.clone().oneshot(req).await.unwrap();
             assert_eq!(response.status().as_u16(), status, "{role} {method} {path}");
+        }
+        for (role, expects_admin_fields) in [("user", false), ("admin", true)] {
+            let req = Request::builder()
+                .method("GET")
+                .uri("/workspace/counts")
+                .header("x-centinel-secret", "secret")
+                .header("x-centinel-role", role)
+                .body(Body::empty())
+                .unwrap();
+            let response = app.clone().oneshot(req).await.unwrap();
+            assert_eq!(response.status(), StatusCode::OK);
+            let body: serde_json::Value =
+                serde_json::from_slice(&to_bytes(response.into_body(), 1 << 20).await.unwrap())
+                    .unwrap();
+            assert!(body.get("documents").is_some());
+            assert!(body.get("questions").is_some());
+            assert_eq!(body.get("sources").is_some(), expects_admin_fields);
+            assert_eq!(body.get("runs").is_some(), expects_admin_fields);
+            assert_eq!(body.get("review_band").is_some(), expects_admin_fields);
         }
         for (method, params) in [
             ("tools/list", json!({})),

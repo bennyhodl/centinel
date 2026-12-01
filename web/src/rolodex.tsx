@@ -2,15 +2,11 @@ import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { getRouteApi, Link } from '@tanstack/react-router'
 import { AtSign, ChevronLeft, ExternalLink, FileText, Mail, PenLine, Search } from 'lucide-react'
-import Graph from 'graphology'
 import type { RolodexListed, RolodexShow } from './api'
-import type { Canvas } from './graph-canvas'
-import { labelOf, type DrawnNode, type EdgeAttributes, type Hover, type NodeAttributes, type Palette } from './graph-data'
-import { paletteOf } from './graph'
+import type { DrawnNode } from './graph-data'
 import { SourceIcon } from './host-icon'
 import { howNamed, personGraph, weightOf } from './rolodex-logic'
 import { queries } from './queries'
-import { useTheme } from './theme'
 import { number, plural } from './format'
 import { ErrorBox, PageHeader, SectionRule } from './ui'
 import { Input } from '@/components/ui/input'
@@ -103,16 +99,15 @@ function ListHead({ count }: { count: ReactNode }) {
 
 function PersonRow({ person }: { person: RolodexListed }) {
   const ids = [...person.emails, ...person.profiles]
-  return <div className="group relative flex items-center gap-6 border-b py-3.5 hover:bg-hover">
-    <span className="grid min-w-0 flex-1 gap-1">
+  return <div className="group relative flex flex-wrap items-center gap-x-6 gap-y-2 border-b py-3.5 hover:bg-hover sm:flex-nowrap">
+    <span className="grid min-w-0 flex-1 basis-[calc(100%-5.5rem)] gap-1 sm:basis-0">
       <Link to="/rolodex/$name" params={{ name: person.name }} className="w-fit max-w-full truncate text-[15px] leading-5 font-semibold after:absolute after:inset-0 group-hover:underline group-hover:underline-offset-4">{person.name}</Link>
       {ids.length
         ? <span className="truncate font-mono text-xs text-muted-foreground">{ids.join('  ·  ')}</span>
         : person.links > 0 && <span className="truncate text-xs text-muted-foreground">{plural(person.links, 'page about them', 'pages about them')}</span>}
-      <span className="flex flex-wrap gap-1.5 pt-1 sm:hidden">{sourceChips(person.sources)}</span>
     </span>
-    <span className="hidden w-72 flex-wrap gap-1.5 sm:flex">{sourceChips(person.sources)}</span>
-    <span className="grid w-16 text-right tabular-nums">
+    <span className="order-3 flex w-full flex-wrap gap-1.5 sm:order-2 sm:w-72">{sourceChips(person.sources)}</span>
+    <span className="order-2 grid w-16 text-right tabular-nums sm:order-3">
       <b className="text-lg leading-6 font-semibold">{number(person.pages)}</b>
       <span className="text-[11px] text-muted-foreground">{person.pages === 1 ? 'page' : 'pages'}</span>
     </span>
@@ -282,41 +277,95 @@ function Row({ icon, label, detail, href, sans }: { icon: ReactNode; label: stri
 const frame = 'relative h-72 overflow-hidden rounded-2xl bg-canvas bg-[radial-gradient(var(--dot)_1.4px,transparent_1.4px)] [background-size:18px_18px] shadow-[0_0_0_1px_var(--rule),0_10px_30px_rgba(26,23,18,0.05)] md:h-80'
 const card = 'rounded-xl bg-background/95 shadow-[0_0_0_1px_var(--rule),0_4px_14px_rgba(26,23,18,0.06)]'
 
+const nodeLabel = (node: DrawnNode): string =>
+  node.kind === 'person' ? node.name : node.kind === 'identifier' ? node.label : node.kind === 'host' ? node.host : node.source
+
+const nodeRadius = (node: DrawnNode): number => {
+  switch (node.kind) {
+    case 'person': return 16
+    case 'appearance': return Math.min(14, 8 + 2.5 * Math.log10(node.linked + (node.named ?? 0) + 1))
+    case 'identifier': return Math.min(11, 5.5 + 1.8 * Math.log10(node.pages + 1))
+    default: return 8
+  }
+}
+
+const edgeStroke = (pages: number) => Math.min(6, 1 + 0.65 * Math.log2(Math.max(1, pages)))
+
 /**
- * The person, the sources around them and what their links point at, on the Graph page's
- * canvas. Hover for a node's numbers; click an address, account or page to open it.
+ * The person, the sources around them and what their links point at, drawn as an inline SVG.
+ * Hover for a node's numbers; click an address, account or page to open it.
  */
 function PersonGraph({ show }: { show: RolodexShow }) {
-  const [theme] = useTheme()
-  const [palette, setPalette] = useState<Palette | null>(null)
-  useEffect(() => setPalette(paletteOf()), [theme])
   const shown = useMemo(() => personGraph(show), [show])
-  const nodes = useMemo(() => new Map(shown.nodes.map(node => [node.id, node])), [shown])
-  const container = useRef<HTMLDivElement>(null)
-  const [hover, setHover] = useState<Hover | null>(null)
+  const frameRef = useRef<HTMLDivElement>(null)
+  const [hover, setHover] = useState<{ id: string; x: number; y: number; flip: boolean } | null>(null)
   const openable = shown.nodes.some(node => node.kind === 'identifier')
 
-  useEffect(() => {
-    const element = container.current
-    if (!element || !palette) return
-    setHover(null)
-    let canvas: Canvas | null = null
-    let gone = false
-    const open = (id: string) => { const node = nodes.get(id); if (node?.kind === 'identifier') window.open(node.url, '_blank', 'noreferrer') }
-    void import('./graph-canvas').then(({ mountGraph }) => {
-      if (gone) return
-      canvas = mountGraph(element, new Graph<NodeAttributes, EdgeAttributes>({ multi: false, type: 'directed' }), palette, { hover: setHover, click: open, settling: () => {} })
-      canvas.show(shown)
-    })
-    return () => { gone = true; canvas?.kill() }
-  }, [palette, shown, nodes])
+  const W = 600
+  const H = 300
+  const coords = useMemo(() => {
+    const map = new Map<string, { x: number; y: number }>()
+    for (const node of shown.nodes) {
+      const p = shown.positions?.[node.id] ?? { x: 0, y: 0 }
+      map.set(node.id, { x: W / 2 + (p.x / 1.55) * (W / 2 - 48), y: H / 2 - p.y * 92 })
+    }
+    return map
+  }, [shown])
+  const nodes = useMemo(() => new Map(shown.nodes.map(node => [node.id, node])), [shown])
+  const lit = useMemo(() => {
+    if (!hover) return null
+    const set = new Set<string>([hover.id])
+    for (const edge of shown.edges) {
+      if (edge.from === hover.id) set.add(edge.to)
+      if (edge.to === hover.id) set.add(edge.from)
+    }
+    return set
+  }, [hover, shown.edges])
 
-  const hovered = hover?.node !== undefined ? nodes.get(hover.node) : hover?.ends ? nodes.get(hover.ends[0]) : undefined
+  const onEnter = (id: string, event: React.MouseEvent<SVGGElement>) => {
+    const bounds = frameRef.current?.getBoundingClientRect()
+    if (!bounds) return
+    const x = event.clientX - bounds.left
+    const y = event.clientY - bounds.top
+    setHover({ id, x, y, flip: x > bounds.width - 260 })
+  }
+
+  const hovered = hover ? nodes.get(hover.id) : undefined
   return <figure className="grid gap-3">
-    <div className={frame}>
-      <div ref={container} className="absolute inset-0" />
-      {hover && hovered && <div className={`pointer-events-none absolute z-20 grid max-w-80 gap-0.5 px-3.5 py-2.5 ${card}`} style={{ left: hover.flip ? hover.x - 14 : hover.x + 14, top: hover.y + 14, transform: hover.flip ? 'translateX(-100%)' : undefined }}>
-        <b className="truncate text-sm">{labelOf(hovered)}</b>
+    <div ref={frameRef} className={frame} onMouseLeave={() => setHover(null)}>
+      <svg viewBox={`0 0 ${W} ${H}`} className="h-full w-full select-none" role="img" aria-label={`Connections for ${show.person?.name ?? show.asked}`}>
+        {shown.edges.map(edge => {
+          const from = coords.get(edge.from)
+          const to = coords.get(edge.to)
+          if (!from || !to) return null
+          const active = lit ? lit.has(edge.from) && lit.has(edge.to) : false
+          const dim = lit !== null && !active
+          return <line key={`${edge.from}->${edge.to}`} x1={from.x} y1={from.y} x2={to.x} y2={to.y}
+            stroke={active ? 'var(--ink-soft)' : 'var(--rule)'} strokeOpacity={dim ? 0.35 : 1}
+            strokeWidth={edgeStroke(edge.pages)} strokeLinecap="round" />
+        })}
+        {shown.nodes.map(node => {
+          const pos = coords.get(node.id)
+          if (!pos) return null
+          const r = nodeRadius(node)
+          const dim = lit !== null && !lit.has(node.id)
+          const isId = node.kind === 'identifier'
+          const label = nodeLabel(node)
+          const short = label.length > 22 ? `${label.slice(0, 21)}…` : label
+          const labelY = node.kind === 'appearance' ? pos.y - r - 8 : pos.y + r + 15
+          return <g key={node.id} opacity={dim ? 0.3 : 1} className={isId ? 'cursor-pointer' : 'cursor-default'}
+            onMouseEnter={event => onEnter(node.id, event)} onMouseMove={event => onEnter(node.id, event)}
+            onClick={() => { if (isId) window.open(node.url, '_blank', 'noreferrer') }}>
+            <circle cx={pos.x} cy={pos.y} r={r}
+              fill={node.kind === 'person' ? 'var(--canvas)' : node.kind === 'identifier' ? 'var(--stone)' : 'var(--foreground)'}
+              stroke={node.kind === 'identifier' ? 'var(--stone)' : 'var(--foreground)'}
+              strokeWidth={node.kind === 'person' ? 2.5 : 1.5} />
+            <text x={pos.x} y={labelY} textAnchor="middle" fill="var(--foreground)" fontSize="11.5" fontWeight={node.kind === 'person' ? '600' : '500'}>{short}</text>
+          </g>
+        })}
+      </svg>
+      {hover && hovered && <div className={`pointer-events-none absolute z-20 grid max-w-80 gap-0.5 px-3.5 py-2.5 ${card}`} style={{ left: hover.flip ? hover.x - 14 : hover.x + 14, top: Math.min(hover.y + 14, 210), transform: hover.flip ? 'translateX(-100%)' : undefined }}>
+        <b className="truncate text-sm">{nodeLabel(hovered)}</b>
         <span className="truncate text-xs text-muted-foreground">{lineOf(hovered)}</span>
       </div>}
     </div>

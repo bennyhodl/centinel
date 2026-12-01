@@ -66,6 +66,7 @@ export function GraphPage() {
   const [selected, setSelected] = useState<string | null>(null)
   const [settling, setSettling] = useState(false)
   const nodes = useMemo(() => new Map((view.data?.nodes ?? []).map(node => [node.id, node])), [view.data])
+  const edgeMap = useMemo(() => new Map((view.data?.edges ?? []).map(edge => [`${edge.from}->${edge.to}`, edge])), [view.data])
 
   // The renderer is loaded in the browser alone (see `graph-canvas.ts`) once the palette
   // is known, and again when the theme changes it.
@@ -98,7 +99,7 @@ export function GraphPage() {
 
   return <div className={frame}>
     <div ref={container} className="absolute inset-0" />
-    {hover && view.data && <HoverCard hover={hover} nodes={nodes} edges={view.data.edges} />}
+    {hover && view.data && <HoverCard hover={hover} nodes={nodes} edgeMap={edgeMap} />}
 
     <div className="pointer-events-none absolute inset-x-4 top-4 flex flex-wrap items-start justify-between gap-3">
       <div className="grid justify-items-start gap-3 [&>*]:pointer-events-auto">
@@ -218,7 +219,7 @@ function nodeLine(node: GraphNode) {
 }
 
 /** The card beside the pointer: a node's icon, name and counts, or an edge's weight with both ends named. */
-function HoverCard({ hover, nodes, edges }: { hover: Hover; nodes: Map<string, GraphNode>; edges: GraphEdge[] }) {
+function HoverCard({ hover, nodes, edgeMap }: { hover: Hover; nodes: Map<string, GraphNode>; edgeMap: Map<string, GraphEdge> }) {
   const style = { left: hover.flip ? hover.x - 14 : hover.x + 14, top: hover.y + 14, transform: hover.flip ? 'translateX(-100%)' : undefined }
   if (hover.node !== undefined) {
     const node = nodes.get(hover.node)
@@ -230,7 +231,7 @@ function HoverCard({ hover, nodes, edges }: { hover: Hover; nodes: Map<string, G
   }
   if (hover.ends) {
     const [from, to] = hover.ends
-    const edge = edges.find(candidate => candidate.from === from && candidate.to === to)
+    const edge = edgeMap.get(`${from}->${to}`)
     if (!edge) return null
     const title = edgeTitle(edge, nodes)
     return <div className={`pointer-events-none absolute z-20 grid max-w-80 gap-0.5 px-3.5 py-2.5 ${card}`} style={style}>
@@ -267,7 +268,7 @@ function HostCard({ node, view, nodes, onJump, onInvestigate, investigating, err
   const allow = useMutation({ mutationFn: () => api.allowHost(node.host), onSuccess: refresh })
   const standing = detail.data?.standing ?? node.standing
   const refused = standing === 'ignored'
-  const sourceNode = (name: string) => view.nodes.find(other => other.kind === 'source' && other.source === name)
+  const sourceNode = (name: string) => nodes.get(`source:${name}`)
   const linkedFrom = detail.data?.sources ?? view.edges.filter(edge => edge.to === node.id).flatMap(edge => { const from = nodes.get(edge.from); return from?.kind === 'source' ? [{ source: from.source, pages: edge.pages, links: edge.links, example: '' }] : [] })
   return <>
     <CardHeader eyebrow={`Host · ${standingLabel[standing]}`} tone={refused ? 'text-muted-foreground' : 'text-flame-ink'} icon={<HostIcon host={node.host} size={32} className="text-base" />} title={node.host} href={detail.data?.example}>

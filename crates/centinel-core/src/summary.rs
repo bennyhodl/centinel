@@ -24,9 +24,11 @@
 //! rewriting it once per line, which is quadratic over a collect. Rebuilding on read
 //! costs one replay per source per change, and a source changes once per run.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::future::Future;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::sync::{LazyLock, Mutex};
+use std::time::UNIX_EPOCH;
 
 use serde::{Deserialize, Serialize};
 
@@ -147,6 +149,27 @@ impl<'a> Summaries<'a> {
     }
 }
 
+type EmbeddedStamp = (u128, usize);
+type EmbeddedCacheMap = HashMap<PathBuf, (EmbeddedStamp, Option<BTreeMap<String, usize>>)>;
+
+static EMBEDDED_CACHE: LazyLock<Mutex<EmbeddedCacheMap>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
+
+/// Fast directory stamp of `chunks.lance/chunks.lance/_versions` so `/workspace/sources`
+/// does not open a cold LanceDB session on every poll when no version has been written.
+fn vectors_versions_stamp(store: &Store) -> Option<EmbeddedStamp> {
+    let versions_dir = store.vectors_db().join("chunks.lance").join("_versions");
+    let meta = std::fs::metadata(&versions_dir).ok()?;
+    let mtime = meta
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let count = std::fs::read_dir(&versions_dir).ok()?.count();
+    Some((mtime, count))
+}
+
 /// How many documents of each source have vectors, by source id: one scan of the vector
 /// table's two address columns, kept until the table changes.
 ///
@@ -159,11 +182,23 @@ pub async fn embedded(store: &Store) -> Option<BTreeMap<String, usize>> {
         version: u64,
         documents: BTreeMap<String, usize>,
     }
+    let key = store.root().to_path_buf();
+    let dir_stamp = vectors_versions_stamp(store);
+    if let Some(stamp) = dir_stamp
+        && let Some((_, cached)) = EMBEDDED_CACHE
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(&key)
+            .filter(|(s, _)| *s == stamp)
+            .cloned()
+    {
+        return cached;
+    }
     let table = crate::vectors::VectorTable::open_existing(&store.vectors_db())
         .await
         .ok()?;
     let version = table.version().await.ok()?;
-    cached(
+    let result = cached(
         &store.embedded_summary_path(),
         |kept: &Embedded| kept.version == version,
         async {
@@ -175,7 +210,15 @@ pub async fn embedded(store: &Store) -> Option<BTreeMap<String, usize>> {
     )
     .await
     .ok()
-    .map(|embedded| embedded.documents)
+    .map(|embedded| embedded.documents);
+    if let Some(stamp) = vectors_versions_stamp(store) {
+        let mut cache = EMBEDDED_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+        if cache.len() > 16 {
+            cache.clear();
+        }
+        cache.insert(key, (stamp, result.clone()));
+    }
+    result
 }
 
 /// A derived value kept in a file, trusted while `is_current` says it still answers.

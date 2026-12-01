@@ -244,7 +244,27 @@ pub(crate) async fn search_with(
         tags: &args.tags,
         not_tags: &args.not_tags,
     };
-    let (vector, no_vectors) = match vector_arm(ctx, inference, vectors, &args, &filter).await {
+    // Run the vector arm (embedding + LanceDB ANN) and the BM25 keyword arm (SQLite FTS5
+    // on the blocking pool) concurrently so neither waits on the other.
+    let kw_path = index_path.clone();
+    let kw_query = args.query.clone();
+    let kw_source = args.source.clone();
+    let kw_tags = args.tags.clone();
+    let kw_not_tags = args.not_tags.clone();
+    let bm25_task = tokio::task::spawn_blocking(move || {
+        let index = Index::open(&kw_path)?;
+        let f = Filter {
+            source: kw_source.as_deref(),
+            tags: &kw_tags,
+            not_tags: &kw_not_tags,
+        };
+        index.search(&kw_query, ARM_DEPTH, &f)
+    });
+    let (vector_res, bm25_res) = tokio::join!(
+        vector_arm(ctx, inference, vectors, &args, &filter),
+        bm25_task
+    );
+    let (vector, no_vectors) = match vector_res {
         Ok(hits) => (hits, None),
         Err(reason) => (Vec::new(), Some(reason)),
     };
@@ -256,15 +276,23 @@ pub(crate) async fn search_with(
         ),
         Some(reason) => tracing::debug!(reason, "no vector arm"),
     }
+    let keyword = bm25_res??;
 
-    // Every SQLite call is inside here. `Index` owns a `rusqlite::Connection` and so is
-    // not `Send`; one merely *alive* across an `await` makes this op's future
-    // un-spawnable, whether or not it is used again. Confining it to a sync function is
-    // what keeps that impossible rather than merely currently-true.
-    //
-    // It retrieves to `RERANK_DEPTH`, not to `args.limit`: the reranker's whole value is
-    // reordering a set larger than the one returned (§6.3).
-    let mut hits = retrieve(&index_path, &args, &filter, vector)?;
+    let depth = RERANK_DEPTH.max(args.limit);
+    let fuse_path = index_path.clone();
+    let fuse_source = args.source.clone();
+    let fuse_tags = args.tags.clone();
+    let fuse_not_tags = args.not_tags.clone();
+    let mut hits = tokio::task::spawn_blocking(move || {
+        let index = Index::open(&fuse_path)?;
+        let f = Filter {
+            source: fuse_source.as_deref(),
+            tags: &fuse_tags,
+            not_tags: &fuse_not_tags,
+        };
+        fuse(&index, keyword, &vector, depth, &f)
+    })
+    .await??;
     tracing::debug!(
         candidates = hits.len(),
         ms = started.elapsed().as_millis() as u64,
@@ -276,6 +304,37 @@ pub(crate) async fn search_with(
         tracing::debug!(reason, "not reranked");
     }
     hits.truncate(args.limit);
+
+    // Fetch document tags only for the final `hits` after reranking and truncation, in a
+    // single batched SQL query instead of 40 separate pre-rerank queries.
+    if !hits.is_empty() {
+        let docs: Vec<DocumentId> = hits
+            .iter()
+            .filter_map(|h| h.placements.first())
+            .map(|p| DocumentId {
+                source: p.source.clone(),
+                resource: p.resource.clone(),
+                derived_sha: p.derived_sha.clone(),
+            })
+            .collect();
+        let tags_path = index_path.clone();
+        let mut by_doc = tokio::task::spawn_blocking(move || {
+            Index::open(&tags_path)?.document_tags_batch(&docs)
+        })
+        .await??;
+        for hit in &mut hits {
+            if let Some(primary) = hit.placements.first() {
+                let id = DocumentId {
+                    source: primary.source.clone(),
+                    resource: primary.resource.clone(),
+                    derived_sha: primary.derived_sha.clone(),
+                };
+                if let Some(tags) = by_doc.remove(&id) {
+                    hit.tags = tags;
+                }
+            }
+        }
+    }
 
     let method = method(no_vectors.is_none(), no_rerank.is_none());
     // The one line a server's log keeps per search: what was asked, under which filter,
@@ -367,38 +426,6 @@ fn method(vectors: bool, reranked: bool) -> String {
     parts
 }
 
-/// Everything that touches SQLite: the keyword arm, the fusion, and the tags.
-///
-/// One function so that `Index` — which is not `Send` — is created and dropped without
-/// an `await` anywhere near it. One filter for both arms — the keyword arm applies it in
-/// SQL here, the vector arm applied it inside Lance — so the two never disagree about
-/// which documents are in play.
-fn retrieve(
-    index_path: &std::path::Path,
-    args: &SearchArgs,
-    filter: &Filter<'_>,
-    vector: Vec<Nearest>,
-) -> anyhow::Result<Vec<Hit>> {
-    let index = Index::open(index_path)?;
-
-    // Both arms reach `ARM_DEPTH`, not `args.limit`: fusion decides the top n, and an
-    // arm that only ever returned ten could not lift a result the other missed.
-    let keyword = index.search(&args.query, ARM_DEPTH, filter)?;
-
-    let depth = RERANK_DEPTH.max(args.limit);
-    let mut hits = fuse(&index, keyword, &vector, depth, filter)?;
-    // The tags ride with the hit, read off the document its first placement cites — the
-    // one the result will name — so a reader sees why a filtered hit qualified and what
-    // else it is.
-    for hit in &mut hits {
-        if let Some(primary) = hit.placements.first() {
-            hit.tags =
-                index.document_tags(&primary.source, &primary.resource, &primary.derived_sha)?;
-        }
-    }
-    Ok(hits)
-}
-
 /// Reorders `hits` in place with the cross-encoder, best first.
 ///
 /// `Err(String)` is an ordinary absence — no rerank server answering — reported the same
@@ -419,7 +446,7 @@ async fn rerank_arm(
     // setup, not about this query's hits: a search that found nothing has to say the
     // reranker is missing too, or the next search finds something and is worse for it
     // without a word. Presence only — nothing is scored until there are hits.
-    endpoint.reachable().await?;
+    endpoint.reachable_cached().await?;
     if hits.is_empty() {
         return Ok(());
     }
@@ -474,11 +501,11 @@ async fn vector_arm(
     args: &SearchArgs,
     filter: &Filter<'_>,
 ) -> Result<Vec<Nearest>, String> {
-    let table = VectorTable::open_existing(&ctx.store.vectors_db())
+    let (table, is_empty) = VectorTable::open_existing_cached(&ctx.store.vectors_db())
         .await
-        .map_err(|e| format!("{e:#}"))?
-        .configured(vectors);
-    if table.is_empty().await.map_err(|e| format!("{e:#}"))? {
+        .map_err(|e| format!("{e:#}"))?;
+    let table = table.configured(vectors);
+    if is_empty {
         return Err("the vector table is empty — run `centinel embed`".into());
     }
 
@@ -562,6 +589,15 @@ fn fuse(
 
     let carried: HashMap<&str, &Hit> = keyword.iter().map(|h| (h.chunk_hash.as_str(), h)).collect();
 
+    // Batch-hydrate all vector-only chunks in 2 SQL queries instead of up to 80 N+1 queries.
+    let vector_only: Vec<String> = ranked
+        .iter()
+        .filter(|(hash, _)| !carried.contains_key(*hash))
+        .map(|(hash, _)| (*hash).to_string())
+        .collect();
+    let mut batch_placements = index.placements_ofs(&vector_only, filter)?;
+    let mut batch_texts = index.texts_of(&vector_only)?;
+
     let mut out = Vec::with_capacity(ranked.len());
     for (hash, score) in ranked {
         let mut hit = match carried.get(hash) {
@@ -576,14 +612,21 @@ fn fuse(
                 // one stale vector must not fail a whole query — and it is the same rule
                 // the keyword path applies to a hit with no placement, for the same
                 // reason: a result nothing can cite is worse than no result.
-                let placements = index.placements_of(hash, filter)?;
+                let Some(placements) = batch_placements.remove(hash) else {
+                    tracing::debug!(chunk = %hash, "a vector has no chunk in the index");
+                    continue;
+                };
                 if placements.is_empty() {
                     tracing::debug!(chunk = %hash, "a vector has no chunk in the index");
                     continue;
                 }
+                let Some(text) = batch_texts.remove(hash) else {
+                    tracing::debug!(chunk = %hash, "a vector has no text in the index");
+                    continue;
+                };
                 Hit {
                     chunk_hash: hash.to_string(),
-                    text: index.chunk_texts(&[hash.to_string()])?.remove(0),
+                    text,
                     score,
                     placements,
                     tags: Vec::new(),

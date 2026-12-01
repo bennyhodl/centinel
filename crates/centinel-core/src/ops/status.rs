@@ -35,7 +35,10 @@
 //! It is also the one figure a hole in the pool changes silently, so a blob the log names
 //! and the pool does not hold is counted and reported rather than skipped.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::path::PathBuf;
+use std::sync::{LazyLock, Mutex};
+use std::time::{Duration, Instant};
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -87,6 +90,13 @@ pub struct StatusArgs {
     pub source: Option<String>,
 }
 
+type StatusStamp = Vec<(String, BTreeMap<String, u64>)>;
+type StatusCacheMap = HashMap<(PathBuf, Option<String>), (Instant, StatusStamp, StatusReport)>;
+
+static STATUS_CACHE: LazyLock<Mutex<StatusCacheMap>> = LazyLock::new(|| Mutex::new(HashMap::new()));
+
+const STATUS_TTL: Duration = Duration::from_secs(60);
+
 /// Count what is stored, by source and content kind, and what it occupies on disk.
 #[op(group = "corpus")]
 pub async fn status(ctx: &Ctx, args: StatusArgs) -> anyhow::Result<StatusReport> {
@@ -94,6 +104,23 @@ pub async fn status(ctx: &Ctx, args: StatusArgs) -> anyhow::Result<StatusReport>
         Some(s) => vec![SourceId::new(s.clone())?],
         None => ctx.store.sources().await?,
     };
+
+    // Fast stamp over all sources' append-only log lengths: if no log moved within the TTL,
+    // return the cached report instead of replaying 500MB of logs and stat()ing 400k blobs.
+    let mut stamp: StatusStamp = Vec::with_capacity(sources.len());
+    for source in &sources {
+        stamp.push((source.to_string(), ctx.store.log_sizes(source).await?));
+    }
+    let cache_key = (ctx.store.root().to_path_buf(), args.source.clone());
+    if let Some((_, _, cached)) = STATUS_CACHE
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get(&cache_key)
+        .filter(|(at, s, _)| at.elapsed() < STATUS_TTL && *s == stamp)
+        .cloned()
+    {
+        return Ok(cached);
+    }
 
     let mut rows: Vec<(String, BTreeMap<String, u64>, BTreeSet<BlobSha>)> =
         Vec::with_capacity(sources.len());
@@ -133,7 +160,7 @@ pub async fn status(ctx: &Ctx, args: StatusArgs) -> anyhow::Result<StatusReport>
         })
         .collect();
 
-    Ok(StatusReport {
+    let report = StatusReport {
         store_root: ctx.store.root().display().to_string(),
         total: sources.iter().map(|r| r.total).sum(),
         // The union, not the sum of the rows: bytes two Sources share are one file.
@@ -141,7 +168,13 @@ pub async fn status(ctx: &Ctx, args: StatusArgs) -> anyhow::Result<StatusReport>
         missing_blobs: (every_blob.len() - sizes.len()) as u64,
         sources,
         kinds: corpus,
-    })
+    };
+    let mut cache = STATUS_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+    if cache.len() > 16 {
+        cache.clear();
+    }
+    cache.insert(cache_key, (Instant::now(), stamp, report.clone()));
+    Ok(report)
 }
 
 impl StatusReport {

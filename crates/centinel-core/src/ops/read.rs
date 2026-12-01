@@ -101,10 +101,13 @@ pub async fn read(ctx: &Ctx, args: ReadArgs) -> anyhow::Result<ReadReport> {
     };
     let chars = text.chars().count();
 
-    // The original bytes decide the kind — the text is markdown either way, and the
-    // caller wants to know it is reading a PDF.
-    let original = ctx.store.get_blob(&obs.blob_sha).await?;
-    let kind = ContentKind::classify(&obs.meta, &original).to_string();
+    // The original head decides the kind — sniffing 4 KB avoids reading and SHA-256 hashing
+    // a 100 MB PDF just to report `"pdf"`.
+    let head = ctx
+        .store
+        .blob_head(&obs.blob_sha, crate::content::SNIFF_BYTES)
+        .await?;
+    let kind = ContentKind::classify(&obs.meta, &head).to_string();
 
     Ok(ReadReport {
         url: resource.natural_key,

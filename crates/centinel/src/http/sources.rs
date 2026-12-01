@@ -95,22 +95,21 @@ async fn detail(State(ctx): State<Arc<Ctx>>, Path(id): Path<String>) -> Response
     let result = async {
         let definition = Sources::new(&ctx.store).require(&id).await?;
         let defaults = centinel_core::config::Config::load()?.defaults;
-        let summary = ops::list(
-            &ctx,
-            ListArgs {
-                source: Some(id.clone()),
-                max_problems: 50,
-            },
-        )
-        .await?
-        .sources
-        .into_iter()
-        .next();
-        // The runs that covered this source, newest first as the journal reads — including
-        // one stopped before it reported, which its arguments still name (`Attempt::covers`).
-        let runs: Vec<_> = Journal::new(&ctx.store)
-            .read()
-            .await?
+        // Run independent reads concurrently; `Journal::read` is cached per month file.
+        let journal = Journal::new(&ctx.store);
+        let (list_report, attempts, mut listed) = tokio::try_join!(
+            ops::list(
+                &ctx,
+                ListArgs {
+                    source: Some(id.clone()),
+                    max_problems: 50,
+                },
+            ),
+            journal.read(),
+            ops::listed(&ctx, Some(&id)),
+        )?;
+        let summary = list_report.sources.into_iter().next();
+        let runs: Vec<_> = attempts
             .into_iter()
             .filter(|a| a.covers(&id))
             .take(RUNS_SHOWN)
@@ -122,7 +121,7 @@ async fn detail(State(ctx): State<Arc<Ctx>>, Path(id): Path<String>) -> Response
                 "defaults": { "rps": defaults.rps, "lang": defaults.lang },
             },
             // The row the list shows for it, built by the same function.
-            "source": ops::listed(&ctx, Some(&id)).await?.pop(),
+            "source": listed.pop(),
             "summary": summary,
             "runs": runs,
             "running": RunLock::current(&ctx.store),

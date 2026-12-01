@@ -6,12 +6,12 @@
 //! it as they stand. There is no commit step. What the current policy makes of the
 //! stored answers is what search sees, as soon as a result lands or a threshold moves,
 //! and a person's review or restore overrides it.
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fs::{self, OpenOptions};
-use std::io::{BufRead, BufReader, Write};
-use std::path::Path;
-use std::sync::{LazyLock, Mutex};
-use std::time::{Instant, SystemTime, UNIX_EPOCH};
+use std::io::{BufRead, BufReader, Read, Seek, SeekFrom, Write};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, LazyLock, Mutex};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, bail};
 use jiff::Timestamp;
@@ -1072,6 +1072,32 @@ pub struct RunSummary {
     pub duration_ms: Option<u64>,
     pub throughput_docs_sec: Option<f64>,
     pub errors: usize,
+    #[serde(default)]
+    pub scored: usize,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub asked: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scope: Option<RunScope>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub continue_from: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub outcomes: Option<OutcomeTotals>,
+}
+
+fn asked_summary(questions: &[Question]) -> String {
+    if questions.len() == 1 {
+        if !questions[0].instructions.is_empty() {
+            questions[0].instructions.clone()
+        } else {
+            questions[0].id.clone()
+        }
+    } else {
+        questions
+            .iter()
+            .map(|q| q.id.as_str())
+            .collect::<Vec<_>>()
+            .join(" · ")
+    }
 }
 
 impl From<&ClassifierRun> for RunSummary {
@@ -1092,8 +1118,24 @@ impl From<&ClassifierRun> for RunSummary {
             duration_ms: run.duration_ms,
             throughput_docs_sec: run.throughput_docs_sec,
             errors: run.errors,
+            scored: run.scored,
+            asked: asked_summary(&run.questions),
+            scope: run.scope.clone(),
+            continue_from: run.continue_from.clone(),
+            outcomes: None,
         }
     }
+}
+
+/// Sidebar badge counts in one lightweight read, avoiding five separate page-sized queries
+/// on every workspace mount.
+#[derive(Clone, Debug, Serialize)]
+pub struct WorkspaceCounts {
+    pub documents: usize,
+    pub questions: usize,
+    pub runs_total: usize,
+    pub runs_active: usize,
+    pub review_band: usize,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -1370,36 +1412,128 @@ impl<'a> Workspace<'a> {
         let conn = open_index(self.store)?;
         prepare_projection(&conn)?;
 
-        let sources = string_column(
-            &conn,
-            "SELECT DISTINCT source FROM workspace_document ORDER BY source",
-            [],
-        )?;
-        let pending: i64 = conn.query_row(
-            &format!(
-                "SELECT COUNT(*) FROM workspace_document d WHERE {}",
-                pending_sql("d")
-            ),
-            [],
-            |r| r.get(0),
-        )?;
-        match_search(&conn, &query)?;
-        let (total, total_chars, page) = select_identities(&conn, &query)?;
-        let facets = facets(&conn, &query)?;
-        let mut documents = Vec::with_capacity(page.len());
-        for mut doc in page {
-            doc.classifications = classifications_of(&conn, &doc)?;
-            documents.push(doc);
+        let stamp = db_stamp(self.store);
+        let unfiltered = is_unfiltered(&query);
+        if unfiltered {
+            let overview = cached_corpus_overview(self.store, &conn, &stamp)?;
+            let mut page = select_page(&conn, &query)?;
+            attach_classifications(&conn, &mut page)?;
+            return Ok(CorpusPage {
+                documents: page,
+                total: overview.total,
+                total_chars: overview.total_chars,
+                page: query.page,
+                page_size: query.page_size,
+                sources: overview.sources,
+                pending: overview.pending,
+                facets: overview.facets,
+            });
         }
+
+        // Reuse the cached overview only if already warm; never trigger a full-corpus
+        // overview scan on a filtered query just for `sources` and `pending`.
+        let cached_overview = peek_corpus_overview(self.store, &stamp);
+        let idx_stamp = index_stamp(self.store);
+        // Hold one deferred read transaction across match, page, facets, and classifications
+        // so `workspace_document.rowid`s cannot shift mid-request if another connection
+        // refreshes the projection concurrently.
+        let tx = conn.unchecked_transaction()?;
+        let sources = match &cached_overview {
+            Some(o) => o.sources.clone(),
+            None => string_column(
+                &tx,
+                "SELECT DISTINCT source FROM workspace_document ORDER BY source",
+                [],
+            )?,
+        };
+        let pending = match &cached_overview {
+            Some(o) => o.pending,
+            None => tx
+                .query_row(
+                    &format!(
+                        "SELECT COUNT(*) FROM workspace_document d WHERE {}",
+                        pending_sql("d")
+                    ),
+                    [],
+                    |r| r.get::<_, i64>(0),
+                )
+                .unwrap_or(0) as usize,
+        };
+        match_search(self.store, &tx, &idx_stamp, &query)?;
+        let mut page = select_page(&tx, &query)?;
+        let (total, total_chars, facets) = facets_and_totals(&tx, &query)?;
+        attach_classifications(&tx, &mut page)?;
+        tx.commit()?;
         Ok(CorpusPage {
-            documents,
+            documents: page,
             total,
             total_chars,
             page: query.page,
             page_size: query.page_size,
             sources,
-            pending: pending as usize,
+            pending,
             facets,
+        })
+    }
+
+    /// Lightweight counts for the workspace sidebar: document total, saved questions,
+    /// classifier run totals, and documents currently in a review band — all read from a
+    /// single pooled connection.
+    pub fn counts(&self, include_admin: bool) -> anyhow::Result<WorkspaceCounts> {
+        let questions = self.questions()?;
+        let conn = match open_index(self.store) {
+            Ok(conn) => {
+                prepare_projection(&conn)?;
+                Some(conn)
+            }
+            Err(_) => None,
+        };
+        let documents = match &conn {
+            Some(conn) => conn.query_row("SELECT COUNT(*) FROM workspace_document", [], |r| {
+                r.get::<_, i64>(0)
+            })? as usize,
+            None => 0,
+        };
+        if !include_admin {
+            return Ok(WorkspaceCounts {
+                documents,
+                questions: questions.len(),
+                runs_total: 0,
+                runs_active: 0,
+                review_band: 0,
+            });
+        }
+        let active = active_runs();
+        let runs_active = active.len();
+        let runs_total = if let Some(conn) = &conn {
+            let stored: i64 = conn.query_row("SELECT COUNT(*) FROM ws.run", [], |r| r.get(0))?;
+            let extra = active
+                .iter()
+                .filter(|id| {
+                    conn.query_row(
+                        "SELECT NOT EXISTS(SELECT 1 FROM ws.run WHERE id=?1)",
+                        [id.as_str()],
+                        |r| r.get::<_, bool>(0),
+                    )
+                    .unwrap_or(false)
+                })
+                .count();
+            stored as usize + extra
+        } else {
+            let classifications = Classifications::open(self.store)?;
+            let (_, total) = classifications.runs(1, 1, &active)?;
+            total
+        };
+        let review_band = match &conn {
+            Some(conn) => count_review_band(conn, &questions)?,
+            None => 0,
+        };
+        Ok(WorkspaceCounts {
+            documents,
+            questions: questions.len(),
+            runs_total,
+            runs_active,
+            review_band,
         })
     }
 
@@ -1486,19 +1620,35 @@ impl<'a> Workspace<'a> {
     pub fn reach(&self, questions: &[Question]) -> anyhow::Result<HashMap<String, f64>> {
         let saved = self.questions()?;
         let chain = Chain::new(&saved);
-        let conn = open_index(self.store)?;
+        let tags: BTreeSet<&str> = saved
+            .iter()
+            .filter_map(|q| q.when.as_deref())
+            .filter(|tag| chain.owner(tag).is_some())
+            .collect();
         let mut shares = HashMap::new();
-        for tag in saved.iter().filter_map(|q| q.when.as_deref()) {
-            if chain.owner(tag).is_none() {
-                continue;
-            }
-            let (scored, landed): (i64, i64) = conn.query_row(
-                "SELECT COUNT(*),COALESCE(SUM(value>=0.5),0) FROM ws.score WHERE question=?1",
-                [tag],
-                |r| Ok((r.get(0)?, r.get(1)?)),
-            )?;
-            if scored > 0 {
-                shares.insert(tag.to_owned(), landed as f64 / scored as f64);
+        if !tags.is_empty() {
+            let conn = open_index(self.store)?;
+            let holes = std::iter::repeat_n("?", tags.len())
+                .collect::<Vec<_>>()
+                .join(",");
+            let sql = format!(
+                "SELECT question, COUNT(*), COALESCE(SUM(value>=0.5),0)
+                 FROM ws.score WHERE question IN ({holes}) GROUP BY question"
+            );
+            let mut stmt = conn.prepare(&sql)?;
+            let params: Vec<&str> = tags.into_iter().collect();
+            let rows = stmt.query_map(params_from_iter(params.iter()), |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, i64>(1)?,
+                    r.get::<_, i64>(2)?,
+                ))
+            })?;
+            for row in rows {
+                let (tag, scored, landed) = row?;
+                if scored > 0 {
+                    shares.insert(tag, landed as f64 / scored as f64);
+                }
             }
         }
         Ok(questions
@@ -1640,69 +1790,107 @@ impl<'a> Workspace<'a> {
         let conn = open_index(self.store)?;
         prepare_projection(&conn)?;
 
-        // The band, as rows the query joins rather than parameters it threads through:
-        // one per answer key whose question holds a review floor.
-        conn.execute_batch(
-            "CREATE TEMP TABLE IF NOT EXISTS review_band_key(key TEXT PRIMARY KEY, floor REAL, threshold REAL);
-             DELETE FROM review_band_key;",
-        )?;
-        {
-            let mut insert =
-                conn.prepare("INSERT OR REPLACE INTO review_band_key VALUES (?1,?2,?3)")?;
-            for (key, floor, threshold) in band_keys(&questions) {
-                insert.execute(params![key, floor, threshold])?;
-            }
-        }
-        const ON_DOCUMENT: &str =
-            "s.source=d.source AND s.resource=d.resource AND s.derived_sha=d.derived_sha";
-        let scored = format!("EXISTS (SELECT 1 FROM ws.score s WHERE {ON_DOCUMENT})");
-        let band = format!(
-            "EXISTS (SELECT 1 FROM ws.score s JOIN review_band_key b ON b.key=s.question WHERE {ON_DOCUMENT} AND s.value>=b.floor AND s.value<b.threshold)"
-        );
-        let reviewed = "EXISTS (SELECT 1 FROM ws.review r WHERE r.source=d.source AND r.resource=d.resource AND r.derived_sha=d.derived_sha)";
+        populate_review_band_keys(&conn, &questions)?;
+        let limit = query.page_size.clamp(1, 200);
+        let source_filter = query.source.trim();
 
-        let mut where_parts = vec![scored.clone()];
-        let mut values: Vec<rusqlite::types::Value> = Vec::new();
-        if !query.source.trim().is_empty() {
-            where_parts.push("d.source=?".into());
-            values.push(query.source.clone().into());
+        // Step 1: Fetch up to `limit` review-band documents driven directly from
+        // `review_band_key JOIN ws.score` (uses `score_by_question(question, value)` index),
+        // touching only band rows rather than scanning and sorting the entire corpus.
+        let mut band_where = Vec::new();
+        let mut band_values: Vec<rusqlite::types::Value> = Vec::new();
+        if !source_filter.is_empty() {
+            band_where.push("d.source = ?".to_string());
+            band_values.push(source_filter.to_owned().into());
         }
         if !query.include_reviewed {
-            where_parts.push(format!("NOT {reviewed}"));
+            band_where.push("r.source IS NULL".to_string());
         }
-        let sql = format!(
-            "SELECT d.source,d.resource,d.blob_sha,d.derived_sha,d.title,d.observed_at,d.tool,d.chars,d.chunks,
-                    x.source IS NOT NULL,x.reason,({band}) AS band,({reviewed}) AS reviewed
-             FROM workspace_document d
-             LEFT JOIN ws.excluded x ON x.source=d.source AND x.resource=d.resource AND x.derived_sha=d.derived_sha
-             WHERE {} ORDER BY band DESC, random() LIMIT ?",
-            where_parts.join(" AND ")
+        let band_where_sql = if band_where.is_empty() {
+            String::new()
+        } else {
+            format!("WHERE {}", band_where.join(" AND "))
+        };
+        let band_sql = format!(
+            "WITH band_docs AS (
+                SELECT DISTINCT s.source, s.resource, s.derived_sha
+                FROM review_band_key b
+                INNER JOIN ws.score s
+                  ON s.question = b.key AND s.value >= b.floor AND s.value < b.threshold
+             )
+             SELECT d.source,d.resource,d.blob_sha,d.derived_sha,d.title,d.observed_at,d.tool,d.chars,d.chunks,
+                    x.source IS NOT NULL,x.reason,r.source IS NOT NULL
+             FROM band_docs bd
+             INNER JOIN workspace_document d
+               ON d.source=bd.source AND d.resource=bd.resource AND d.derived_sha=bd.derived_sha
+             LEFT JOIN ws.excluded x
+               ON x.source=d.source AND x.resource=d.resource AND x.derived_sha=d.derived_sha
+             LEFT JOIN ws.review r
+               ON r.source=d.source AND r.resource=d.resource AND r.derived_sha=d.derived_sha
+             {band_where_sql}
+             ORDER BY random() LIMIT ?"
         );
-        values.push((query.page_size.clamp(1, 200) as i64).into());
-        let mut stmt = conn.prepare(&sql)?;
-        let rows = stmt.query_map(params_from_iter(values.iter()), |r| {
-            Ok((
-                Document {
-                    source: r.get(0)?,
-                    resource: r.get(1)?,
-                    blob_sha: r.get(2)?,
-                    derived_sha: r.get(3)?,
-                    title: r.get(4)?,
-                    observed_at: r.get(5)?,
-                    tool: r.get(6)?,
-                    chars: r.get::<_, i64>(7)? as usize,
-                    chunks: r.get::<_, i64>(8)? as usize,
-                    excluded: r.get(9)?,
-                    exclusion_reason: r.get(10)?,
-                    classifications: BTreeMap::new(),
-                },
-                r.get::<_, bool>(12)?,
-            ))
-        })?;
-        let mut documents = Vec::new();
-        for row in rows {
-            let (mut document, reviewed) = row?;
-            document.classifications = classifications_of(&conn, &document)?;
+        band_values.push((limit as i64).into());
+        let mut raw_docs: Vec<(Document, bool)> = {
+            let mut stmt = conn.prepare(&band_sql)?;
+            let rows = stmt.query_map(params_from_iter(band_values.iter()), read_review_row)?;
+            rows.collect::<Result<Vec<_>, _>>()?
+        };
+
+        // Step 2: Only if fewer than `limit` band documents matched, fill the rest with a
+        // sample of non-band scored documents.
+        if raw_docs.len() < limit {
+            let remaining = limit - raw_docs.len();
+            let mut seen: HashSet<(String, String, String)> = raw_docs
+                .iter()
+                .map(|(d, _)| (d.source.clone(), d.resource.clone(), d.derived_sha.clone()))
+                .collect();
+            let mut where_parts = vec![
+                "EXISTS (SELECT 1 FROM ws.score s WHERE s.source=d.source AND s.resource=d.resource AND s.derived_sha=d.derived_sha)".to_string(),
+            ];
+            let mut values: Vec<rusqlite::types::Value> = Vec::new();
+            if !source_filter.is_empty() {
+                where_parts.push("d.source=?".into());
+                values.push(source_filter.to_owned().into());
+            }
+            if !query.include_reviewed {
+                where_parts.push(
+                    "NOT EXISTS (SELECT 1 FROM ws.review r WHERE r.source=d.source AND r.resource=d.resource AND r.derived_sha=d.derived_sha)"
+                        .into(),
+                );
+            }
+            let fetch_limit = (remaining + raw_docs.len()) as i64;
+            let sql = format!(
+                "SELECT d.source,d.resource,d.blob_sha,d.derived_sha,d.title,d.observed_at,d.tool,d.chars,d.chunks,
+                        x.source IS NOT NULL,x.reason,
+                        EXISTS (SELECT 1 FROM ws.review r WHERE r.source=d.source AND r.resource=d.resource AND r.derived_sha=d.derived_sha)
+                 FROM workspace_document d
+                 LEFT JOIN ws.excluded x ON x.source=d.source AND x.resource=d.resource AND x.derived_sha=d.derived_sha
+                 WHERE {} ORDER BY random() LIMIT ?",
+                where_parts.join(" AND ")
+            );
+            values.push(fetch_limit.into());
+            let mut stmt = conn.prepare(&sql)?;
+            let rows = stmt.query_map(params_from_iter(values.iter()), read_review_row)?;
+            for row in rows {
+                let (doc, reviewed) = row?;
+                if seen.insert((
+                    doc.source.clone(),
+                    doc.resource.clone(),
+                    doc.derived_sha.clone(),
+                )) {
+                    raw_docs.push((doc, reviewed));
+                    if raw_docs.len() >= limit {
+                        break;
+                    }
+                }
+            }
+        }
+
+        let mut docs_only: Vec<Document> = raw_docs.iter().map(|(d, _)| d.clone()).collect();
+        attach_classifications(&conn, &mut docs_only)?;
+        let mut documents = Vec::with_capacity(docs_only.len());
+        for (document, (_, reviewed)) in docs_only.into_iter().zip(raw_docs) {
             let outcomes: BTreeMap<String, Outcome> = questions
                 .iter()
                 .filter_map(|q| Some((q.id.clone(), decide(q, &document.classifications)?)))
@@ -1714,18 +1902,24 @@ impl<'a> Workspace<'a> {
                 outcomes,
             });
         }
-        let count = |sql: &str| -> anyhow::Result<usize> {
-            Ok(conn.query_row(sql, [], |r| r.get::<_, i64>(0))? as usize)
-        };
+        let in_review_band = count_review_band(&conn, &questions)?;
+        let reviewed: usize =
+            conn.query_row("SELECT COUNT(*) FROM ws.review", [], |r| r.get::<_, i64>(0))? as usize;
+        let scored: usize = conn.query_row(
+            "SELECT COUNT(*) FROM (
+                SELECT DISTINCT s.source, s.resource, s.derived_sha
+                FROM ws.score s
+                INNER JOIN workspace_document d
+                  ON d.source=s.source AND d.resource=s.resource AND d.derived_sha=s.derived_sha
+             )",
+            [],
+            |r| r.get::<_, i64>(0),
+        )? as usize;
         Ok(ReviewQueue {
             documents,
-            in_review_band: count(&format!(
-                "SELECT COUNT(*) FROM workspace_document d WHERE {scored} AND {band} AND NOT {reviewed}"
-            ))?,
-            reviewed: count("SELECT COUNT(*) FROM ws.review")?,
-            scored: count(&format!(
-                "SELECT COUNT(*) FROM workspace_document d WHERE {scored}"
-            ))?,
+            in_review_band,
+            reviewed,
+            scored,
         })
     }
 
@@ -1735,22 +1929,18 @@ impl<'a> Workspace<'a> {
     pub fn evaluation(&self) -> anyhow::Result<Evaluation> {
         let questions = self.questions()?;
         let classifications = Classifications::open(self.store)?;
-        let all = classifications.review_history()?;
+        let (review_count, proposed) = classifications.review_history_summary()?;
         let latest = classifications.latest_reviews()?;
         let chain = Chain::new(&questions);
-        let mut scores = HashMap::new();
-        for id in latest.keys() {
-            let (stored, _) = classifications.reached(id, &chain)?;
+        let mut all_answers = classifications.answers_for_reviewed()?;
+        let mut scores = HashMap::with_capacity(latest.len());
+        for (id, review) in &latest {
+            let mut stored = all_answers.remove(id).unwrap_or_default();
+            chain.retain_reached(&mut stored, Some(&review.verdicts));
             scores.insert(id.clone(), stored);
         }
-        let mut proposed = BTreeMap::new();
-        for review in &all {
-            for name in &review.proposed {
-                *proposed.entry(name.clone()).or_insert(0) += 1;
-            }
-        }
         Ok(Evaluation {
-            reviews: all.len(),
+            reviews: review_count,
             documents: latest.len(),
             questions: questions
                 .iter()
@@ -1763,8 +1953,24 @@ impl<'a> Workspace<'a> {
     pub fn runs(&self, mut query: RunQuery) -> anyhow::Result<RunPage> {
         query.page = query.page.max(1);
         query.page_size = query.page_size.clamp(1, 100);
-        let (runs, total) =
-            Classifications::open(self.store)?.runs(query.page, query.page_size, &active_runs())?;
+        let classifications = Classifications::open(self.store)?;
+        let active = active_runs();
+        let (mut runs, total) = classifications.runs(query.page, query.page_size, &active)?;
+        let saved = self.questions()?;
+        let qfp = classifications.questions_fingerprint()?;
+        for summary in &mut runs {
+            if summary.status == "running" {
+                continue;
+            }
+            if let Ok(Some(run)) = classifications.run(&summary.id, &active) {
+                let effective = effective_questions_from(&run, &saved);
+                if let Ok(totals) =
+                    cached_run_outcomes(self.store, &classifications, &run.id, &effective, &qfp)
+                {
+                    summary.outcomes = Some(totals);
+                }
+            }
+        }
         Ok(RunPage {
             runs,
             total,
@@ -1788,23 +1994,7 @@ impl<'a> Workspace<'a> {
     /// id, version, and meaning lends its threshold, review floor, actions, and `when`.
     fn effective_questions(&self, run: &ClassifierRun) -> anyhow::Result<Vec<Question>> {
         let current = self.questions()?;
-        let mut effective = run.questions.clone();
-        for question in &mut effective {
-            if let Some(policy) = current.iter().find(|candidate| {
-                candidate.id == question.id
-                    && candidate.version == question.version
-                    && same_meaning(candidate, question)
-            }) {
-                question.threshold = policy.threshold;
-                question.review = policy.review;
-                question.action = policy.action.clone();
-                question.when = policy.when.clone();
-                for (option, saved) in question.options.iter_mut().zip(&policy.options) {
-                    option.action = saved.action.clone();
-                }
-            }
-        }
-        Ok(effective)
+        Ok(effective_questions_from(run, &current))
     }
 
     /// A run with one page of its results and the counts over all of them under the
@@ -1812,16 +2002,26 @@ impl<'a> Workspace<'a> {
     pub fn run_detail(&self, id: &str, query: RunDetailQuery) -> anyhow::Result<ClassifierRun> {
         let mut run = self.load_run(id)?;
         let effective = self.effective_questions(&run)?;
-        // A recorded run's results are in the database, in the order they arrived; a
-        // preview's are only in the live snapshot, which is empty for a recorded run.
-        let stored = Classifications::open(self.store)?.results(id)?;
-        let results = if stored.is_empty() {
-            std::mem::take(&mut run.results)
-        } else {
-            stored
-        };
+        let classifications = Classifications::open(self.store)?;
         let live = run.status == "running";
-        let (view, page) = view_results(&effective, results, &query, live);
+        let qfp = classifications.questions_fingerprint()?;
+        // A recorded run's results live in SQLite (incrementally indexed in `RUN_CACHE`);
+        // a preview's results exist only in memory on `run.results`.
+        let has_stored: bool = classifications.has_results(id)?;
+        let (view, page) = if has_stored {
+            cached_run_detail(
+                self.store,
+                &classifications,
+                id,
+                &effective,
+                &query,
+                live,
+                &qfp,
+            )?
+        } else {
+            let results = std::mem::take(&mut run.results);
+            view_results(&effective, results, &query, live)
+        };
         run.view = Some(RunView {
             input_total: run.document_count,
             in_flight: if live { Flight::of(id) } else { Vec::new() },
@@ -1833,42 +2033,69 @@ impl<'a> Workspace<'a> {
         Ok(run)
     }
 
+    /// Fast metadata-only lookup for `GET /workspace/document` `If-None-Match` validation,
+    /// returning `(derived_sha, excluded)` without reading or hashing the derived text blob.
+    pub async fn read_etag(&self, query: &ReadQuery) -> anyhow::Result<Option<(String, bool)>> {
+        let store_clone = self.store.clone();
+        let source = query.source.clone();
+        let resource = query.resource.clone();
+        let derived_sha = query.derived_sha.clone();
+        tokio::task::spawn_blocking(move || -> anyhow::Result<Option<(String, bool)>> {
+            let conn = open_index(&store_clone)?;
+            let exists: bool = conn.query_row(
+                "SELECT EXISTS(SELECT 1 FROM placement WHERE source=?1 AND resource=?2 AND derived_sha=?3)",
+                params![source, resource, derived_sha],
+                |r| r.get(0),
+            )?;
+            if !exists {
+                return Ok(None);
+            }
+            let excluded: bool = conn.query_row(
+                "SELECT EXISTS(SELECT 1 FROM ws.excluded WHERE source=?1 AND resource=?2 AND derived_sha=?3)",
+                params![source, resource, derived_sha],
+                |r| r.get(0),
+            )?;
+            Ok(Some((derived_sha, excluded)))
+        })
+        .await?
+    }
+
     pub async fn read(&self, query: ReadQuery) -> anyhow::Result<ReadDocument> {
         let input = DocumentId {
             source: query.source,
             resource: query.resource,
             derived_sha: query.derived_sha,
         };
-        let conn = open_index(self.store)?;
-        let row: Option<(String, String, String, String)> = conn
-            .query_row(
-                "SELECT blob_sha,observed_at,tool,derived_sha FROM placement
-             WHERE source=?1 AND resource=?2 AND derived_sha=?3 ORDER BY ordinal LIMIT 1",
-                params![input.source, input.resource, input.derived_sha],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
-            )
-            .optional()?;
-        let (blob_sha, observed_at, tool, derived_sha) =
-            row.context("selected document identity is not in the index")?;
+        let store_clone = self.store.clone();
+        let lookup_id = input.clone();
+        let (blob_sha, observed_at, tool, derived_sha, excluded) =
+            tokio::task::spawn_blocking(move || -> anyhow::Result<_> {
+                let conn = open_index(&store_clone)?;
+                let row: Option<(String, String, String, String)> = conn
+                    .query_row(
+                        "SELECT blob_sha,observed_at,tool,derived_sha FROM placement
+                         WHERE source=?1 AND resource=?2 AND derived_sha=?3 ORDER BY ordinal LIMIT 1",
+                        params![lookup_id.source, lookup_id.resource, lookup_id.derived_sha],
+                        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+                    )
+                    .optional()?;
+                let (blob_sha, observed_at, tool, derived_sha) =
+                    row.context("selected document identity is not in the index")?;
+                let excluded: bool = conn.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM ws.excluded WHERE source=?1 AND resource=?2 AND derived_sha=?3)",
+                    params![lookup_id.source, lookup_id.resource, lookup_id.derived_sha],
+                    |r| r.get(0),
+                )?;
+                Ok((blob_sha, observed_at, tool, derived_sha, excluded))
+            })
+            .await??;
         let sha = crate::domain::BlobSha::from_hex(&derived_sha)?;
         let bytes = self.store.get_blob(&sha).await?;
         let text = String::from_utf8_lossy(&bytes).into_owned();
         let total_chars = text.chars().count();
-        let source_id = crate::domain::SourceId::new(&input.source)?;
-        let replay = self.store.replay(&source_id).await?;
-        let kind = if let Some(observation) = replay.latest_observations().into_values().find(|o| {
-            o.resource.natural_key == input.resource && o.blob_sha.to_string() == blob_sha
-        }) {
-            let original = self.store.get_blob(&observation.blob_sha).await?;
-            crate::content::ContentKind::classify(&observation.meta, &original).to_string()
-        } else {
-            "unknown".into()
-        };
-        let excluded: bool = conn.query_row(
-            "SELECT EXISTS(SELECT 1 FROM ws.excluded WHERE source=?1 AND resource=?2 AND derived_sha=?3)",
-            params![input.source, input.resource, input.derived_sha],
-            |r| r.get(0),
-        )?;
+        // Sniff only the 4 KB head of the original blob (and URL/tool hints) instead of
+        // replaying the entire source log and reading/hashing the full original file.
+        let kind = classify_indexed_kind(self.store, &blob_sha, &input.resource, &tool).await;
         Ok(ReadDocument {
             source: input.source,
             url: input.resource,
@@ -2103,8 +2330,11 @@ impl<'a> Workspace<'a> {
             min_score: selection.min_score,
             max_score: selection.max_score,
         };
-        match_search(&conn, &query)?;
-        let (total, _, documents) = select_identities(&conn, &query)?;
+        let idx_stamp = index_stamp(self.store);
+        let tx = conn.unchecked_transaction()?;
+        match_search(self.store, &tx, &idx_stamp, &query)?;
+        let (total, _, documents) = select_identities(&tx, &query)?;
+        tx.commit()?;
         let documents = documents
             .into_iter()
             .map(|d| DocumentId {
@@ -2934,22 +3164,49 @@ fn active_runs() -> std::collections::HashSet<String> {
 /// `SQLITE_BUSY` at once — "database is locked" in a browser that did nothing wrong. Five
 /// seconds covers the moments a rebuild is actually inside a transaction; a longer stall
 /// means the rebuild is the thing to watch, and the error then says so.
-pub(crate) fn open_index(store: &Store) -> anyhow::Result<Connection> {
-    let conn = Connection::open(store.require_index()?)?;
+pub(crate) fn open_index(store: &Store) -> anyhow::Result<crate::index::PooledConn> {
+    let index_path = store.require_index()?;
+    let ws_path = store.workspace_db_path();
+    if let Some(conn) = crate::index::PooledConn::checkout(&index_path, Some(&ws_path)) {
+        Classifications::ensure_ready(store)?;
+        return Ok(conn);
+    }
+    let conn = Connection::open(&index_path)?;
     conn.busy_timeout(INDEX_BUSY_TIMEOUT)?;
+    crate::index::apply_pragmas(&conn);
     Classifications::attach(&conn, store)?;
-    Ok(conn)
+    Ok(crate::index::PooledConn::poolable(
+        conn,
+        &index_path,
+        Some(&ws_path),
+    ))
 }
 
 /// How long a connection waits on a lock held by another process. See [`open_index`].
 pub const INDEX_BUSY_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
 
+/// Maximum dirty documents updated incrementally before falling back to a full projection
+/// rebuild (e.g., after an initial bulk index).
+const INCREMENTAL_DIRTY_LIMIT: i64 = 5_000;
+
+fn is_sqlite_busy(err: &rusqlite::Error) -> bool {
+    matches!(
+        err,
+        rusqlite::Error::SqliteFailure(
+            rusqlite::ffi::Error {
+                code: rusqlite::ErrorCode::DatabaseBusy | rusqlite::ErrorCode::DatabaseLocked,
+                ..
+            },
+            _
+        )
+    )
+}
+
 /// Keeps `workspace_document` — one row per address at its latest derivation — current
-/// with `placement`, rebuilding it when a placement changed since the last read.
+/// with `placement`, updating only the dirty `(source, resource)` rows in place (preserving
+/// rowids via `ON CONFLICT DO UPDATE`) and serving the existing projection if another
+/// process actively holds the write lock.
 fn prepare_projection(conn: &Connection) -> anyhow::Result<()> {
-    // The common case first: the projection exists and nothing was placed since it was
-    // built. That is one read. Everything below writes, and a write waits on whatever
-    // holds the index's write lock, which during `index` is most of the time.
     let dirty = conn
         .query_row(
             "SELECT value FROM workspace_meta WHERE key='documents_dirty'",
@@ -2957,61 +3214,179 @@ fn prepare_projection(conn: &Connection) -> anyhow::Result<()> {
             |r| r.get::<_, String>(0),
         )
         .ok();
-    if dirty.as_deref() == Some("0") {
+    let version = conn
+        .query_row(
+            "SELECT value FROM workspace_meta WHERE key='projection_version'",
+            [],
+            |r| r.get::<_, String>(0),
+        )
+        .ok();
+    if dirty.as_deref() == Some("0") && version.as_deref() == Some("3") {
         return Ok(());
     }
-    conn.execute_batch(
-        r#"
-        CREATE TABLE IF NOT EXISTS workspace_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
-        INSERT OR IGNORE INTO workspace_meta(key,value) VALUES ('documents_dirty','1');
-        CREATE TABLE IF NOT EXISTS workspace_document (
-          source TEXT NOT NULL, resource TEXT NOT NULL, blob_sha TEXT NOT NULL,
-          derived_sha TEXT NOT NULL, title TEXT, observed_at TEXT NOT NULL, tool TEXT NOT NULL,
-          chars INTEGER NOT NULL, chunks INTEGER NOT NULL,
-          PRIMARY KEY(source,resource)
-        );
-        CREATE INDEX IF NOT EXISTS workspace_document_source ON workspace_document(source);
-        CREATE TRIGGER IF NOT EXISTS workspace_placement_insert AFTER INSERT ON placement BEGIN
-          UPDATE workspace_meta SET value='1' WHERE key='documents_dirty';
-        END;
-        CREATE TRIGGER IF NOT EXISTS workspace_placement_delete AFTER DELETE ON placement BEGIN
-          UPDATE workspace_meta SET value='1' WHERE key='documents_dirty';
-        END;
-        CREATE TRIGGER IF NOT EXISTS workspace_placement_update AFTER UPDATE ON placement BEGIN
-          UPDATE workspace_meta SET value='1' WHERE key='documents_dirty';
-        END;
-    "#,
-    )?;
+    let had_v3 = version.as_deref() == Some("3");
+    if !had_v3 {
+        // Atomic v2 -> v3 upgrade inside one IMMEDIATE transaction so a busy error can
+        // never leave `placement` without triggers or without `chunk_id_hash`.
+        let tx =
+            rusqlite::Transaction::new_unchecked(conn, rusqlite::TransactionBehavior::Immediate)?;
+        tx.execute_batch(
+            r#"
+            CREATE TABLE IF NOT EXISTS workspace_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+            INSERT INTO workspace_meta(key,value) VALUES ('documents_dirty','1')
+              ON CONFLICT(key) DO UPDATE SET value='1';
+            CREATE TABLE IF NOT EXISTS workspace_document (
+              source TEXT NOT NULL, resource TEXT NOT NULL, blob_sha TEXT NOT NULL,
+              derived_sha TEXT NOT NULL, title TEXT, observed_at TEXT NOT NULL, tool TEXT NOT NULL,
+              chars INTEGER NOT NULL, chunks INTEGER NOT NULL,
+              PRIMARY KEY(source,resource)
+            );
+            CREATE TABLE IF NOT EXISTS workspace_document_dirty (
+              source TEXT NOT NULL, resource TEXT NOT NULL,
+              PRIMARY KEY(source,resource)
+            ) WITHOUT ROWID;
+            CREATE INDEX IF NOT EXISTS chunk_id_hash ON chunk(id, chunk_hash);
+            CREATE INDEX IF NOT EXISTS workspace_document_source ON workspace_document(source);
+            CREATE INDEX IF NOT EXISTS workspace_document_observed ON workspace_document(observed_at DESC, source, resource);
+            CREATE INDEX IF NOT EXISTS workspace_document_source_observed ON workspace_document(source, observed_at DESC, resource);
+            DROP TRIGGER IF EXISTS workspace_placement_insert;
+            DROP TRIGGER IF EXISTS workspace_placement_delete;
+            DROP TRIGGER IF EXISTS workspace_placement_update;
+            CREATE TRIGGER workspace_placement_insert AFTER INSERT ON placement BEGIN
+              INSERT OR IGNORE INTO workspace_document_dirty(source,resource) VALUES (new.source,new.resource);
+              UPDATE workspace_meta SET value='1' WHERE key='documents_dirty' AND value='0';
+            END;
+            CREATE TRIGGER workspace_placement_delete AFTER DELETE ON placement BEGIN
+              INSERT OR IGNORE INTO workspace_document_dirty(source,resource) VALUES (old.source,old.resource);
+              UPDATE workspace_meta SET value='1' WHERE key='documents_dirty' AND value='0';
+            END;
+            CREATE TRIGGER workspace_placement_update AFTER UPDATE ON placement BEGIN
+              INSERT OR IGNORE INTO workspace_document_dirty(source,resource) VALUES (old.source,old.resource);
+              INSERT OR IGNORE INTO workspace_document_dirty(source,resource) VALUES (new.source,new.resource);
+              UPDATE workspace_meta SET value='1' WHERE key='documents_dirty' AND value='0';
+            END;
+            INSERT INTO workspace_meta(key,value) VALUES ('projection_version','3')
+              ON CONFLICT(key) DO UPDATE SET value='3';
+        "#,
+        )?;
+        tx.commit()?;
+    }
     let dirty: String = conn.query_row(
         "SELECT value FROM workspace_meta WHERE key='documents_dirty'",
         [],
         |r| r.get(0),
     )?;
-    if dirty == "1" {
-        let tx = conn.unchecked_transaction()?;
-        tx.execute("DELETE FROM workspace_document", [])?;
-        tx.execute_batch(
-            r#"
-            INSERT INTO workspace_document
-              (source,resource,blob_sha,derived_sha,title,observed_at,tool,chars,chunks)
-            WITH versions AS (
-              SELECT source,resource,derived_sha,MAX(blob_sha) AS blob_sha,MAX(title) AS title,
-                     MAX(observed_at) AS observed_at,MAX(tool) AS tool,MAX(char_end) AS chars,
-                     COUNT(*) AS chunks,MAX(rowid) AS last_rowid
-              FROM placement GROUP BY source,resource,derived_sha
-            ), ranked AS (
-              SELECT *,ROW_NUMBER() OVER (
-                PARTITION BY source,resource ORDER BY observed_at DESC,last_rowid DESC
-              ) AS version_rank FROM versions
-            )
-            SELECT source,resource,blob_sha,derived_sha,title,observed_at,tool,chars,chunks
-            FROM ranked WHERE version_rank=1;
-            UPDATE workspace_meta SET value='0' WHERE key='documents_dirty';
-        "#,
-        )?;
-        tx.commit()?;
+    if dirty != "1" {
+        return Ok(());
     }
-    Ok(())
+
+    // If an active index run holds the write lock and `workspace_document` is already at v3,
+    // wait briefly so ordinary concurrent reads never stall 5 s or fail with "database is locked".
+    if had_v3 {
+        let _ = conn.busy_timeout(Duration::from_millis(150));
+    }
+    let update_res = (|| -> rusqlite::Result<()> {
+        let tx =
+            rusqlite::Transaction::new_unchecked(conn, rusqlite::TransactionBehavior::Immediate)?;
+        let (dirty_count, doc_count): (i64, i64) = if had_v3 {
+            let dirty: i64 =
+                tx.query_row("SELECT COUNT(*) FROM workspace_document_dirty", [], |r| {
+                    r.get(0)
+                })?;
+            let docs: i64 =
+                tx.query_row("SELECT COUNT(*) FROM workspace_document", [], |r| r.get(0))?;
+            (dirty, docs)
+        } else {
+            (i64::MAX, 0)
+        };
+
+        if had_v3 && dirty_count == 0 {
+            tx.execute(
+                "UPDATE workspace_meta SET value='0' WHERE key='documents_dirty'",
+                [],
+            )?;
+            tx.commit()?;
+            return Ok(());
+        }
+
+        // Incremental cost is linear in dirty rows; scale the cap with corpus size so large
+        // weekly pulls still update incrementally without renumbering rowids.
+        let incremental_cap = (doc_count / 3).max(INCREMENTAL_DIRTY_LIMIT);
+        if had_v3 && doc_count > 0 && dirty_count <= incremental_cap {
+            tx.execute_batch(
+                r#"
+                INSERT INTO workspace_document
+                  (source,resource,blob_sha,derived_sha,title,observed_at,tool,chars,chunks)
+                WITH versions AS (
+                  SELECT p.source,p.resource,p.derived_sha,MAX(p.blob_sha) AS blob_sha,
+                         MAX(p.title) AS title,MAX(p.observed_at) AS observed_at,
+                         MAX(p.tool) AS tool,MAX(p.char_end) AS chars,
+                         COUNT(*) AS chunks,MAX(p.rowid) AS last_rowid
+                  FROM workspace_document_dirty d
+                  JOIN placement p ON p.source=d.source AND p.resource=d.resource
+                  GROUP BY p.source,p.resource,p.derived_sha
+                ), ranked AS (
+                  SELECT *,ROW_NUMBER() OVER (
+                    PARTITION BY source,resource ORDER BY observed_at DESC,last_rowid DESC
+                  ) AS version_rank FROM versions
+                )
+                SELECT source,resource,blob_sha,derived_sha,title,observed_at,tool,chars,chunks
+                FROM ranked WHERE version_rank=1
+                ON CONFLICT(source,resource) DO UPDATE SET
+                  blob_sha=excluded.blob_sha,
+                  derived_sha=excluded.derived_sha,
+                  title=excluded.title,
+                  observed_at=excluded.observed_at,
+                  tool=excluded.tool,
+                  chars=excluded.chars,
+                  chunks=excluded.chunks;
+
+                DELETE FROM workspace_document
+                WHERE (source,resource) IN (SELECT source,resource FROM workspace_document_dirty)
+                  AND NOT EXISTS (
+                    SELECT 1 FROM placement p
+                    WHERE p.source=workspace_document.source AND p.resource=workspace_document.resource
+                  );
+
+                DELETE FROM workspace_document_dirty;
+                UPDATE workspace_meta SET value='0' WHERE key='documents_dirty';
+            "#,
+            )?;
+        } else {
+            tx.execute("DELETE FROM workspace_document", [])?;
+            tx.execute_batch(
+                r#"
+                INSERT INTO workspace_document
+                  (source,resource,blob_sha,derived_sha,title,observed_at,tool,chars,chunks)
+                WITH versions AS (
+                  SELECT source,resource,derived_sha,MAX(blob_sha) AS blob_sha,MAX(title) AS title,
+                         MAX(observed_at) AS observed_at,MAX(tool) AS tool,MAX(char_end) AS chars,
+                         COUNT(*) AS chunks,MAX(rowid) AS last_rowid
+                  FROM placement GROUP BY source,resource,derived_sha
+                ), ranked AS (
+                  SELECT *,ROW_NUMBER() OVER (
+                    PARTITION BY source,resource ORDER BY observed_at DESC,last_rowid DESC
+                  ) AS version_rank FROM versions
+                )
+                SELECT source,resource,blob_sha,derived_sha,title,observed_at,tool,chars,chunks
+                FROM ranked WHERE version_rank=1;
+
+                DELETE FROM workspace_document_dirty;
+                UPDATE workspace_meta SET value='0' WHERE key='documents_dirty';
+            "#,
+            )?;
+        }
+        tx.commit()?;
+        Ok(())
+    })();
+    if had_v3 {
+        let _ = conn.busy_timeout(INDEX_BUSY_TIMEOUT);
+    }
+    match update_res {
+        Ok(()) => Ok(()),
+        Err(err) if had_v3 && is_sqlite_busy(&err) => Ok(()),
+        Err(err) => Err(err.into()),
+    }
 }
 
 /// One part of the corpus filter. A facet counts with every part but its own.
@@ -3022,46 +3397,133 @@ enum Filter {
     Classifier,
 }
 
-/// Finds the documents holding the query's words, once, into `temp.matched`.
-///
-/// A corpus page asks its filter six times over: the count, the page, and a facet for each
-/// part of the filter. Matching the words is the expensive part of that filter, a walk of
-/// the full-text index and of every matching chunk's placements, and it has the same
-/// answer all six times. So it is asked once here, and [`filter_from`] reads the answer.
-/// The table lives and dies with the connection. A query with no words makes none.
-fn match_search(conn: &Connection, q: &DocumentQuery) -> anyhow::Result<()> {
-    if q.search.trim().is_empty() {
+/// Stamp for `centinel.db` + its WAL alone (excludes `workspace.db` and `questions.jsonl`),
+/// so classifier runs writing to `workspace.db` do not invalidate `SEARCH_MATCH_CACHE`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct IndexStamp {
+    index: Option<FileStamp>,
+    index_wal: Option<FileStamp>,
+}
+
+fn index_stamp(store: &Store) -> IndexStamp {
+    let index_path = store.index_path();
+    let index_wal = PathBuf::from(format!("{}-wal", index_path.display()));
+    IndexStamp {
+        index: stamp_file(&index_path, true),
+        index_wal: stamp_file(&index_wal, true),
+    }
+}
+
+#[derive(Clone)]
+struct SearchMatchEntry {
+    stamp: IndexStamp,
+    rowids: Arc<Vec<i64>>,
+    used_at: Instant,
+}
+
+const SEARCH_MATCH_CACHE_CAP: usize = 32;
+
+static SEARCH_MATCH_CACHE: LazyLock<Mutex<HashMap<(PathBuf, String), SearchMatchEntry>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
+
+/// Finds the `workspace_document.rowid`s holding the query's words via covering-index FTS5
+/// lookup (never touching `chunk.text` pages), caches the result per `(store, index_stamp,
+/// query)` so page 2, facet toggles, and concurrent classify runs stay instant, and loads
+/// it into `temp.matched_doc(doc_rowid INTEGER PRIMARY KEY)`.
+fn match_search(
+    store: &Store,
+    conn: &Connection,
+    stamp: &IndexStamp,
+    q: &DocumentQuery,
+) -> anyhow::Result<()> {
+    let trimmed = q.search.trim();
+    if trimmed.is_empty() {
         return Ok(());
     }
     conn.execute_batch(
-        "CREATE TEMP TABLE matched (
-           source TEXT NOT NULL, resource TEXT NOT NULL, derived_sha TEXT NOT NULL,
-           PRIMARY KEY (source,resource,derived_sha)
-         ) WITHOUT ROWID;",
+        "DROP TABLE IF EXISTS temp.matched_doc;
+         CREATE TEMP TABLE matched_doc (doc_rowid INTEGER PRIMARY KEY);",
     )?;
-    conn.execute(
-        "INSERT OR IGNORE INTO temp.matched
-         SELECT p.source,p.resource,p.derived_sha
-         FROM chunk_fts JOIN chunk c ON c.id=chunk_fts.rowid
-         JOIN placement p ON p.chunk_hash=c.chunk_hash
-         WHERE chunk_fts MATCH ?",
-        [to_fts_query(&q.search)],
-    )?;
+    let fts_query = to_fts_query(trimmed);
+    // Punctuation-only queries (e.g. `"`) sanitize to empty; return an empty match set
+    // instead of handing `MATCH ''` (an FTS5 syntax error) to SQLite.
+    if fts_query.is_empty() {
+        return Ok(());
+    }
+    let cache_key = (store.root().to_path_buf(), fts_query.clone());
+    let cached = {
+        let mut guard = SEARCH_MATCH_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(entry) = guard.get_mut(&cache_key) {
+            if &entry.stamp == stamp {
+                entry.used_at = Instant::now();
+                Some(Arc::clone(&entry.rowids))
+            } else {
+                None
+            }
+        } else {
+            None
+        }
+    };
+
+    let rowids = match cached {
+        Some(ids) => ids,
+        None => {
+            // `chunk_id_hash` covers `(id, chunk_hash)` and `placement`'s PK covers
+            // `(chunk_hash, source, resource, derived_sha)`, so matching never reads a
+            // single `chunk.text` page.
+            let mut stmt = conn.prepare_cached(
+                "SELECT DISTINCT d.rowid
+                 FROM chunk_fts
+                 JOIN chunk c INDEXED BY chunk_id_hash ON c.id = chunk_fts.rowid
+                 JOIN placement p ON p.chunk_hash = c.chunk_hash
+                 JOIN workspace_document d
+                   ON d.source = p.source AND d.resource = p.resource AND d.derived_sha = p.derived_sha
+                 WHERE chunk_fts MATCH ?",
+            )?;
+            let ids: Vec<i64> = stmt
+                .query_map([&fts_query], |r| r.get::<_, i64>(0))?
+                .collect::<Result<_, _>>()?;
+            let arc = Arc::new(ids);
+            let mut guard = SEARCH_MATCH_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+            if !guard.contains_key(&cache_key)
+                && guard.len() >= SEARCH_MATCH_CACHE_CAP
+                && let Some(oldest) = guard
+                    .iter()
+                    .min_by_key(|(_, v)| v.used_at)
+                    .map(|(k, _)| k.clone())
+            {
+                guard.remove(&oldest);
+            }
+            guard.insert(
+                cache_key,
+                SearchMatchEntry {
+                    stamp: stamp.clone(),
+                    rowids: Arc::clone(&arc),
+                    used_at: Instant::now(),
+                },
+            );
+            arc
+        }
+    };
+
+    if !rowids.is_empty() {
+        let mut insert =
+            conn.prepare_cached("INSERT INTO temp.matched_doc(doc_rowid) VALUES (?)")?;
+        for &id in rowids.iter() {
+            insert.execute([id])?;
+        }
+    }
     Ok(())
 }
 
 /// The corpus filter as a `FROM … WHERE` over documents `d` and their exclusions `x`,
-/// with one part left out when a facet is counting it. A query with words reads them from
-/// `temp.matched`, so [`match_search`] runs first on the same connection.
+/// with one part left out when a facet is counting it. When `q.search` is active, drives
+/// the join directly from `temp.matched_doc` by integer rowid instead of scanning all of
+/// `workspace_document`.
 fn filter_from(q: &DocumentQuery, except: Option<Filter>) -> (String, Vec<rusqlite::types::Value>) {
     let mut where_parts = vec!["1=1".to_string()];
     let mut values: Vec<rusqlite::types::Value> = Vec::new();
-    if !q.search.trim().is_empty() {
-        where_parts.push(
-            "(d.source,d.resource,d.derived_sha) IN (SELECT source,resource,derived_sha FROM temp.matched)"
-                .into(),
-        );
-    }
+    let has_search = !q.search.trim().is_empty();
     if !q.address.trim().is_empty() {
         where_parts.push("(d.resource LIKE ? OR COALESCE(d.title,'') LIKE ?)".into());
         let like = format!("%{}%", q.address);
@@ -3095,49 +3557,287 @@ fn filter_from(q: &DocumentQuery, except: Option<Filter>) -> (String, Vec<rusqli
             _ => {}
         }
     }
+    let base = if has_search {
+        "temp.matched_doc m JOIN workspace_document d ON d.rowid = m.doc_rowid"
+    } else {
+        "workspace_document d"
+    };
     let from = format!(
-        " FROM workspace_document d LEFT JOIN ws.excluded x ON x.source=d.source AND x.resource=d.resource AND x.derived_sha=d.derived_sha WHERE {}",
+        " FROM {base} LEFT JOIN ws.excluded x ON x.source=d.source AND x.resource=d.resource AND x.derived_sha=d.derived_sha WHERE {}",
         where_parts.join(" AND ")
     );
     (from, values)
 }
 
-/// The counts behind each filter: sources, usage, and every classifier's scores.
-fn facets(conn: &Connection, q: &DocumentQuery) -> anyhow::Result<CorpusFacets> {
+/// True when `q` asks for the whole corpus without any narrowing filter.
+fn is_unfiltered(q: &DocumentQuery) -> bool {
+    q.search.trim().is_empty()
+        && q.address.trim().is_empty()
+        && q.source.trim().is_empty()
+        && q.classifier.trim().is_empty()
+        && matches!(q.usage.as_str(), "" | "all")
+}
+
+/// Fast cross-process stamp for `centinel.db`, `workspace.db`, their WAL files, and
+/// `questions.jsonl`. Changes on any committed write from any process.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct FileStamp {
+    len: u64,
+    mtime_nanos: u128,
+    head: [u8; 32],
+}
+
+fn stamp_file(path: &Path, read_head: bool) -> Option<FileStamp> {
+    let meta = fs::metadata(path).ok()?;
+    let mtime_nanos = meta
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let mut head = [0u8; 32];
+    if read_head
+        && meta.len() >= 32
+        && let Ok(mut file) = fs::File::open(path)
+    {
+        let _ = file.read_exact(&mut head);
+    }
+    Some(FileStamp {
+        len: meta.len(),
+        mtime_nanos,
+        head,
+    })
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct DbStamp {
+    index: Option<FileStamp>,
+    index_wal: Option<FileStamp>,
+    ws: Option<FileStamp>,
+    ws_wal: Option<FileStamp>,
+    questions: Option<FileStamp>,
+}
+
+fn db_stamp(store: &Store) -> DbStamp {
+    let index_path = store.index_path();
+    let index_wal = PathBuf::from(format!("{}-wal", index_path.display()));
+    let ws_path = store.workspace_db_path();
+    let ws_wal = PathBuf::from(format!("{}-wal", ws_path.display()));
+    DbStamp {
+        index: stamp_file(&index_path, true),
+        index_wal: stamp_file(&index_wal, true),
+        ws: stamp_file(&ws_path, true),
+        ws_wal: stamp_file(&ws_wal, true),
+        questions: stamp_file(&store.workspace_questions_path(), false),
+    }
+}
+
+#[derive(Clone)]
+struct CorpusOverview {
+    stamp: DbStamp,
+    computed_at: Instant,
+    sources: Vec<String>,
+    total: usize,
+    total_chars: usize,
+    pending: usize,
+    facets: CorpusFacets,
+}
+
+static CORPUS_OVERVIEW_CACHE: LazyLock<Mutex<HashMap<PathBuf, CorpusOverview>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
+
+fn peek_corpus_overview(store: &Store, stamp: &DbStamp) -> Option<CorpusOverview> {
+    let key = store.root().to_path_buf();
+    CORPUS_OVERVIEW_CACHE
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get(&key)
+        .filter(|entry| &entry.stamp == stamp)
+        .cloned()
+}
+
+fn cached_corpus_overview(
+    store: &Store,
+    conn: &Connection,
+    stamp: &DbStamp,
+) -> anyhow::Result<CorpusOverview> {
+    let key = store.root().to_path_buf();
+    let is_dirty = conn
+        .query_row(
+            "SELECT value='1' FROM workspace_meta WHERE key='documents_dirty'",
+            [],
+            |r| r.get::<_, bool>(0),
+        )
+        .unwrap_or(false);
+    if let Some(hit) = CORPUS_OVERVIEW_CACHE
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get(&key)
+        .filter(|entry| {
+            &entry.stamp == stamp
+                || (is_dirty && entry.computed_at.elapsed() < Duration::from_secs(3))
+        })
+        .cloned()
+    {
+        return Ok(hit);
+    }
+    let empty = DocumentQuery::default();
+    let (total, total_chars, facets) = facets_and_totals(conn, &empty)?;
+    let sources: Vec<String> = facets.sources.keys().cloned().collect();
+    let pending = facets.usage.get("pending").copied().unwrap_or(0);
+    let overview = CorpusOverview {
+        stamp: stamp.clone(),
+        computed_at: Instant::now(),
+        sources,
+        total,
+        total_chars,
+        pending,
+        facets,
+    };
+    let mut cache = CORPUS_OVERVIEW_CACHE
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    if cache.len() > 16 {
+        cache.clear();
+    }
+    cache.insert(key, overview.clone());
+    Ok(overview)
+}
+
+/// The counts behind each filter plus `(total, total_chars)`. Collapses `sources`, `usage`,
+/// `kinds`, `total`, and `total_chars` into ONE `GROUP BY` scan whenever neither a `source`
+/// nor a `usage` filter is active (including unfiltered overviews and plain text searches),
+/// and drives `scores` from `temp.matched_doc` when a text search is active.
+fn facets_and_totals(
+    conn: &Connection,
+    q: &DocumentQuery,
+) -> anyhow::Result<(usize, usize, CorpusFacets)> {
     let mut facets = CorpusFacets::default();
+    let has_source_filter = q.source.split(',').any(|s| !s.trim().is_empty());
+    let has_usage_filter = !matches!(q.usage.as_str(), "" | "all");
+    let has_search = !q.search.trim().is_empty();
 
-    let (from, values) = filter_from(q, Some(Filter::Source));
-    let mut stmt = conn.prepare(&format!(
-        "SELECT d.source,COUNT(*) {from} GROUP BY d.source"
-    ))?;
-    let rows = stmt.query_map(params_from_iter(values.iter()), |r| {
-        Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)? as usize))
-    })?;
-    facets.sources = rows.collect::<Result<_, _>>()?;
+    let mut total = 0usize;
+    let mut total_chars = 0usize;
 
-    let (from, values) = filter_from(q, Some(Filter::Usage));
-    let (included, excluded, pending): (i64, i64, i64) = conn.query_row(
-        &format!(
-            "SELECT COALESCE(SUM(x.source IS NULL),0),COALESCE(SUM(x.source IS NOT NULL),0),COALESCE(SUM(CASE WHEN {} THEN 1 ELSE 0 END),0) {from}",
+    if !has_source_filter && !has_usage_filter {
+        // One single pass computes `sources`, `usage`, `kinds`, `total`, and `total_chars`!
+        let (from, values) = filter_from(q, None);
+        let sql = format!(
+            "SELECT d.source, d.tool, (x.source IS NOT NULL), ({}), COUNT(*), COALESCE(SUM(d.chars),0) {from} GROUP BY 1,2,3,4",
             pending_sql("d")
-        ),
-        params_from_iter(values.iter()),
-        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
-    )?;
-    facets.usage = BTreeMap::from([
-        ("included".to_string(), included as usize),
-        ("excluded".to_string(), excluded as usize),
-        ("pending".to_string(), pending as usize),
-    ]);
+        );
+        let mut stmt = conn.prepare(&sql)?;
+        let rows = stmt.query_map(params_from_iter(values.iter()), |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, bool>(2)?,
+                r.get::<_, bool>(3)?,
+                r.get::<_, i64>(4)? as usize,
+                r.get::<_, i64>(5)? as usize,
+            ))
+        })?;
+        let mut included = 0usize;
+        let mut excluded = 0usize;
+        let mut pending = 0usize;
+        for row in rows {
+            let (source, tool, is_excluded, is_pending, count, chars) = row?;
+            total += count;
+            total_chars += chars;
+            *facets.sources.entry(source).or_default() += count;
+            if is_excluded {
+                excluded += count;
+            } else {
+                included += count;
+            }
+            if is_pending {
+                pending += count;
+            }
+            let kind =
+                crate::extract::Reader::named(&tool).map_or("other", crate::extract::Reader::reads);
+            *facets.kinds.entry(kind.to_string()).or_default() += count;
+        }
+        facets.usage = BTreeMap::from([
+            ("included".to_string(), included),
+            ("excluded".to_string(), excluded),
+            ("pending".to_string(), pending),
+        ]);
+    } else {
+        let (from, values) = filter_from(q, Some(Filter::Source));
+        let mut stmt = conn.prepare(&format!(
+            "SELECT d.source,COUNT(*) {from} GROUP BY d.source"
+        ))?;
+        let rows = stmt.query_map(params_from_iter(values.iter()), |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)? as usize))
+        })?;
+        facets.sources = rows.collect::<Result<_, _>>()?;
+
+        let (from, values) = filter_from(q, Some(Filter::Usage));
+        let (included, excluded, pending): (i64, i64, i64) = conn.query_row(
+            &format!(
+                "SELECT COALESCE(SUM(x.source IS NULL),0),COALESCE(SUM(x.source IS NOT NULL),0),COALESCE(SUM(CASE WHEN {} THEN 1 ELSE 0 END),0) {from}",
+                pending_sql("d")
+            ),
+            params_from_iter(values.iter()),
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )?;
+        facets.usage = BTreeMap::from([
+            ("included".to_string(), included as usize),
+            ("excluded".to_string(), excluded as usize),
+            ("pending".to_string(), pending as usize),
+        ]);
+
+        let (from, values) = filter_from(q, None);
+        let mut stmt = conn.prepare(&format!(
+            "SELECT d.tool,COUNT(*),COALESCE(SUM(d.chars),0) {from} GROUP BY d.tool"
+        ))?;
+        let rows = stmt.query_map(params_from_iter(values.iter()), |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, i64>(1)? as usize,
+                r.get::<_, i64>(2)? as usize,
+            ))
+        })?;
+        for row in rows {
+            let (tool, count, chars) = row?;
+            total += count;
+            total_chars += chars;
+            let kind =
+                crate::extract::Reader::named(&tool).map_or("other", crate::extract::Reader::reads);
+            *facets.kinds.entry(kind.to_string()).or_default() += count;
+        }
+    }
 
     let (from, values) = filter_from(q, Some(Filter::Classifier));
-    let mut stmt = conn.prepare(&format!(
-        "SELECT s.question,MIN(CAST(s.value*10 AS INTEGER),9),COUNT(*)
-         FROM ws.score s
-         WHERE (s.source,s.resource,s.derived_sha) IN (SELECT d.source,d.resource,d.derived_sha {from})
-         GROUP BY 1,2"
-    ))?;
-    let rows = stmt.query_map(params_from_iter(values.iter()), |r| {
+    let (score_sql, score_params): (String, &[rusqlite::types::Value]) =
+        if !has_search && q.address.trim().is_empty() && !has_source_filter && !has_usage_filter {
+            (
+                "SELECT s.question,MIN(CAST(s.value*10 AS INTEGER),9),COUNT(*)
+             FROM ws.score s
+             INNER JOIN workspace_document d
+               ON d.source=s.source AND d.resource=s.resource AND d.derived_sha=s.derived_sha
+             GROUP BY 1,2"
+                    .to_string(),
+                &[],
+            )
+        } else {
+            // Drive from the narrowed document set (`matched_doc` / filtered `workspace_document`)
+            // into `ws.score`'s PK `(source, resource, derived_sha, question)` instead of scanning
+            // every score row across the whole corpus.
+            (
+                format!(
+                    "SELECT s.question,MIN(CAST(s.value*10 AS INTEGER),9),COUNT(*)
+                 FROM (SELECT d.source,d.resource,d.derived_sha {from}) f
+                 JOIN ws.score s
+                   ON s.source=f.source AND s.resource=f.resource AND s.derived_sha=f.derived_sha
+                 GROUP BY 1,2"
+                ),
+                &values,
+            )
+        };
+    let mut stmt = conn.prepare(&score_sql)?;
+    let rows = stmt.query_map(params_from_iter(score_params.iter()), |r| {
         Ok((
             r.get::<_, String>(0)?,
             r.get::<_, i64>(1)?,
@@ -3149,36 +3849,14 @@ fn facets(conn: &Connection, q: &DocumentQuery) -> anyhow::Result<CorpusFacets> 
         facets.scores.entry(key).or_insert([0; 10])[tenth.clamp(0, 9) as usize] = count;
     }
 
-    // The reader that produced a document's text says what it was, so the count needs no
-    // look at the original bytes.
-    let (from, values) = filter_from(q, None);
-    let mut stmt = conn.prepare(&format!("SELECT d.tool,COUNT(*) {from} GROUP BY d.tool"))?;
-    let rows = stmt.query_map(params_from_iter(values.iter()), |r| {
-        Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)? as usize))
-    })?;
-    for row in rows {
-        let (tool, count) = row?;
-        let kind =
-            crate::extract::Reader::named(&tool).map_or("other", crate::extract::Reader::reads);
-        *facets.kinds.entry(kind.to_string()).or_default() += count;
-    }
-    Ok(facets)
+    Ok((total, total_chars, facets))
 }
 
-fn select_identities(
-    conn: &Connection,
-    q: &DocumentQuery,
-) -> anyhow::Result<(usize, usize, Vec<Document>)> {
-    let (from, values) = filter_from(q, None);
-    let count_sql = format!("SELECT COUNT(*),COALESCE(SUM(d.chars),0) {from}");
-    let (total, total_chars): (i64, i64) =
-        conn.query_row(&count_sql, params_from_iter(values.iter()), |r| {
-            Ok((r.get(0)?, r.get(1)?))
-        })?;
+fn select_page(conn: &Connection, q: &DocumentQuery) -> anyhow::Result<Vec<Document>> {
+    let (from, mut page_values) = filter_from(q, None);
     let sql = format!(
         "SELECT d.source,d.resource,d.blob_sha,d.derived_sha,d.title,d.observed_at,d.tool,d.chars,d.chunks,x.source IS NOT NULL,x.reason {from} ORDER BY d.observed_at DESC,d.source,d.resource LIMIT ? OFFSET ?"
     );
-    let mut page_values = values;
     page_values.push((q.page_size as i64).into());
     page_values.push((((q.page - 1) * q.page_size) as i64).into());
     let mut stmt = conn.prepare(&sql)?;
@@ -3198,11 +3876,21 @@ fn select_identities(
             classifications: BTreeMap::new(),
         })
     })?;
-    Ok((
-        total as usize,
-        total_chars as usize,
-        rows.collect::<Result<Vec<_>, _>>()?,
-    ))
+    Ok(rows.collect::<Result<Vec<_>, _>>()?)
+}
+
+fn select_identities(
+    conn: &Connection,
+    q: &DocumentQuery,
+) -> anyhow::Result<(usize, usize, Vec<Document>)> {
+    let (from, values) = filter_from(q, None);
+    let count_sql = format!("SELECT COUNT(*),COALESCE(SUM(d.chars),0) {from}");
+    let (total, total_chars): (i64, i64) =
+        conn.query_row(&count_sql, params_from_iter(values.iter()), |r| {
+            Ok((r.get(0)?, r.get(1)?))
+        })?;
+    let page = select_page(conn, q)?;
+    Ok((total as usize, total_chars as usize, page))
 }
 
 fn failed_result(input: &DocumentId, error: String) -> RunResult {
@@ -3480,12 +4168,78 @@ fn read_json_lines<T: for<'de> Deserialize<'de>>(path: &Path) -> anyhow::Result<
         .collect()
 }
 
+type QuestionsCacheMap = HashMap<PathBuf, (Option<FileStamp>, Arc<Vec<Question>>)>;
+
+static QUESTIONS_CACHE: LazyLock<Mutex<QuestionsCacheMap>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
+
+/// Reads only the last non-empty line of a small/medium JSONL file, avoiding parsing
+/// every historical revision in `questions.jsonl`.
+fn read_last_json_line<T: for<'de> Deserialize<'de>>(path: &Path) -> anyhow::Result<Option<T>> {
+    if !path.exists() {
+        return Ok(None);
+    }
+    let mut file = fs::File::open(path)?;
+    let len = file.metadata()?.len();
+    if len == 0 {
+        return Ok(None);
+    }
+    // Fast path for files up to 256 KiB (read once, take last non-empty line) or tail scan.
+    let start = len.saturating_sub(256 * 1024);
+    file.seek(SeekFrom::Start(start))?;
+    let mut buf = Vec::with_capacity((len - start) as usize);
+    file.read_to_end(&mut buf)?;
+    let slice = if start == 0 {
+        &buf[..]
+    } else if let Some(pos) = buf.iter().rposition(|&b| b == b'\n') {
+        // Trim trailing newlines first, then find the newline before the last line.
+        let trimmed = buf
+            .iter()
+            .rposition(|&b| !b.is_ascii_whitespace())
+            .map_or(0, |i| i + 1);
+        match buf[..trimmed].iter().rposition(|&b| b == b'\n') {
+            Some(prev) => &buf[prev + 1..trimmed],
+            None if pos > 0 => return Ok(read_json_lines::<T>(path)?.pop()),
+            None => &buf[..trimmed],
+        }
+    } else {
+        return Ok(read_json_lines::<T>(path)?.pop());
+    };
+    let text = std::str::from_utf8(slice)?;
+    let last = text.lines().rev().find(|l| !l.trim().is_empty());
+    match last {
+        Some(line) => {
+            Ok(Some(serde_json::from_str(line).with_context(|| {
+                format!("malformed {} last line", path.display())
+            })?))
+        }
+        None => Ok(None),
+    }
+}
+
 /// The saved question set at `path`, as it is. No seeding: this is the read for a caller
 /// that must not write, such as opening the index.
 pub fn saved_questions_at(path: &Path) -> anyhow::Result<Vec<Question>> {
-    Ok(read_json_lines::<Vec<Question>>(path)?
-        .pop()
-        .unwrap_or_default())
+    let stamp = stamp_file(path, false);
+    if let Some((cached_stamp, questions)) = QUESTIONS_CACHE
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get(path)
+        .filter(|(s, _)| *s == stamp)
+    {
+        let _ = cached_stamp;
+        return Ok((**questions).clone());
+    }
+    let loaded = read_last_json_line::<Vec<Question>>(path)?.unwrap_or_default();
+    let after_stamp = stamp_file(path, false);
+    if after_stamp == stamp {
+        let mut cache = QUESTIONS_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+        if cache.len() > 64 {
+            cache.clear();
+        }
+        cache.insert(path.to_path_buf(), (stamp, Arc::new(loaded.clone())));
+    }
+    Ok(loaded)
 }
 
 /// Every tag the saved questions can put on a document, spelled the way search takes
@@ -3550,20 +4304,467 @@ fn human_tags(question: &Question, verdict: &Verdict) -> Vec<String> {
     }
 }
 
-/// A document's scores under the current questions, keyed the way the Corpus and the
-/// review tool show them.
-fn classifications_of(
-    conn: &Connection,
-    document: &Document,
-) -> anyhow::Result<BTreeMap<String, f64>> {
-    let mut stmt = conn.prepare_cached(
-        "SELECT question,value FROM ws.score WHERE source=?1 AND resource=?2 AND derived_sha=?3",
+/// Batched score fetch for a page of documents: one SQL statement instead of N+1.
+fn attach_classifications(conn: &Connection, documents: &mut [Document]) -> anyhow::Result<()> {
+    if documents.is_empty() {
+        return Ok(());
+    }
+    let mut values: Vec<rusqlite::types::Value> = Vec::with_capacity(documents.len() * 3);
+    let mut clauses = Vec::with_capacity(documents.len());
+    for doc in documents.iter() {
+        clauses.push("(source=? AND resource=? AND derived_sha=?)");
+        values.push(doc.source.clone().into());
+        values.push(doc.resource.clone().into());
+        values.push(doc.derived_sha.clone().into());
+    }
+    let sql = format!(
+        "SELECT source,resource,derived_sha,question,value FROM ws.score WHERE {}",
+        clauses.join(" OR ")
+    );
+    let mut stmt = conn.prepare(&sql)?;
+    let rows = stmt.query_map(params_from_iter(values.iter()), |r| {
+        Ok((
+            (
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, String>(2)?,
+            ),
+            r.get::<_, String>(3)?,
+            r.get::<_, f64>(4)?,
+        ))
+    })?;
+    let mut by_doc: HashMap<(String, String, String), BTreeMap<String, f64>> =
+        HashMap::with_capacity(documents.len());
+    for row in rows {
+        let (key, question, value) = row?;
+        by_doc.entry(key).or_default().insert(question, value);
+    }
+    for doc in documents.iter_mut() {
+        if let Some(scores) = by_doc.remove(&(
+            doc.source.clone(),
+            doc.resource.clone(),
+            doc.derived_sha.clone(),
+        )) {
+            doc.classifications = scores;
+        }
+    }
+    Ok(())
+}
+
+fn populate_review_band_keys(conn: &Connection, questions: &[Question]) -> anyhow::Result<()> {
+    conn.execute_batch(
+        "CREATE TEMP TABLE IF NOT EXISTS review_band_key(key TEXT PRIMARY KEY, floor REAL, threshold REAL);
+         DELETE FROM review_band_key;",
     )?;
-    let rows = stmt.query_map(
-        params![document.source, document.resource, document.derived_sha],
-        |r| Ok((r.get::<_, String>(0)?, r.get::<_, f64>(1)?)),
+    let mut insert = conn.prepare("INSERT OR REPLACE INTO review_band_key VALUES (?1,?2,?3)")?;
+    for (key, floor, threshold) in band_keys(questions) {
+        insert.execute(params![key, floor, threshold])?;
+    }
+    Ok(())
+}
+
+/// Counts unreviewed indexed documents holding at least one score in a review band,
+/// driven from `review_band_key JOIN ws.score` (uses `score_by_question(question, value)`).
+fn count_review_band(conn: &Connection, questions: &[Question]) -> anyhow::Result<usize> {
+    let keys = band_keys(questions);
+    if keys.is_empty() {
+        return Ok(0);
+    }
+    populate_review_band_keys(conn, questions)?;
+    let count: i64 = conn.query_row(
+        "WITH band_docs AS (
+            SELECT DISTINCT s.source, s.resource, s.derived_sha
+            FROM review_band_key b
+            INNER JOIN ws.score s
+              ON s.question = b.key AND s.value >= b.floor AND s.value < b.threshold
+         )
+         SELECT COUNT(*)
+         FROM band_docs bd
+         INNER JOIN workspace_document d
+           ON d.source=bd.source AND d.resource=bd.resource AND d.derived_sha=bd.derived_sha
+         LEFT JOIN ws.review r
+           ON r.source=bd.source AND r.resource=bd.resource AND r.derived_sha=bd.derived_sha
+         WHERE r.source IS NULL",
+        [],
+        |r| r.get(0),
     )?;
-    Ok(rows.collect::<Result<_, _>>()?)
+    Ok(count as usize)
+}
+
+fn read_review_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<(Document, bool)> {
+    Ok((
+        Document {
+            source: r.get(0)?,
+            resource: r.get(1)?,
+            blob_sha: r.get(2)?,
+            derived_sha: r.get(3)?,
+            title: r.get(4)?,
+            observed_at: r.get(5)?,
+            tool: r.get(6)?,
+            chars: r.get::<_, i64>(7)? as usize,
+            chunks: r.get::<_, i64>(8)? as usize,
+            excluded: r.get(9)?,
+            exclusion_reason: r.get(10)?,
+            classifications: BTreeMap::new(),
+        },
+        r.get::<_, bool>(11)?,
+    ))
+}
+
+fn effective_questions_from(run: &ClassifierRun, current: &[Question]) -> Vec<Question> {
+    let mut effective = run.questions.clone();
+    for question in &mut effective {
+        if let Some(policy) = current.iter().find(|candidate| {
+            candidate.id == question.id
+                && candidate.version == question.version
+                && same_meaning(candidate, question)
+        }) {
+            question.threshold = policy.threshold;
+            question.review = policy.review;
+            question.action = policy.action.clone();
+            question.when = policy.when.clone();
+            for (option, saved) in question.options.iter_mut().zip(&policy.options) {
+                option.action = saved.action.clone();
+            }
+        }
+    }
+    effective
+}
+
+/// Fast content-kind classification for an indexed document using only its 4 KB blob head,
+/// served URL, and extraction reader name — avoiding a 100 MB log replay and full blob read.
+async fn classify_indexed_kind(
+    store: &Store,
+    blob_sha: &str,
+    resource: &str,
+    tool: &str,
+) -> String {
+    let Ok(orig_sha) = crate::domain::BlobSha::from_hex(blob_sha) else {
+        return "unknown".into();
+    };
+    let Ok(head) = store
+        .blob_head(&orig_sha, crate::content::SNIFF_BYTES)
+        .await
+    else {
+        return "unknown".into();
+    };
+    let mut meta = BTreeMap::new();
+    meta.insert("url".to_string(), resource.to_string());
+    let kind = crate::content::ContentKind::classify(&meta, &head);
+    if kind != crate::content::ContentKind::Other {
+        return kind.to_string();
+    }
+    match crate::extract::Reader::named(tool).map(crate::extract::Reader::reads) {
+        Some("pdf") => "pdf".into(),
+        Some("web_page") => "html".into(),
+        Some("spreadsheet") => {
+            if head.iter().all(|&b| b != 0) {
+                "csv".into()
+            } else {
+                "spreadsheet".into()
+            }
+        }
+        Some("document") => "document".into(),
+        Some("feed") => "feed".into(),
+        Some("calendar") => "calendar".into(),
+        Some("text") => "text".into(),
+        _ => kind.to_string(),
+    }
+}
+
+const OUTCOME_EXCLUDE: u8 = 1 << 0;
+const OUTCOME_REVIEW: u8 = 1 << 1;
+const OUTCOME_TAG: u8 = 1 << 2;
+const OUTCOME_KEEP: u8 = 1 << 3;
+const OUTCOME_NOT_ASKED: u8 = 1 << 4;
+const OUTCOME_ERROR: u8 = 1 << 5;
+
+struct IndexedRunRow {
+    rowid: i64,
+    resource: String,
+    decision_rank: u8,
+    outcome_mask: u8,
+    /// Precomputed sort score per question id (exclusion prob or winner prob) and raw answer keys.
+    scores: Vec<(String, f64)>,
+}
+
+struct CachedRunIndex {
+    questions_fp: String,
+    last_rowid: i64,
+    scored: usize,
+    documents: OutcomeTotals,
+    questions: BTreeMap<String, QuestionTotals>,
+    rows: Vec<IndexedRunRow>,
+}
+
+static RUN_INDEX_CACHE: LazyLock<Mutex<HashMap<(PathBuf, String), CachedRunIndex>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
+
+fn fold_run_rows(
+    entry: &mut CachedRunIndex,
+    questions: &[Question],
+    new_rows: Vec<(i64, RunResult)>,
+) {
+    for (rowid, result) in new_rows {
+        entry.last_rowid = entry.last_rowid.max(rowid);
+        entry.scored += 1;
+        let totals = &mut entry.documents;
+        if result.sampled.is_some() {
+            totals.sampled += 1;
+        }
+        if result.error.is_some() {
+            totals.errors += 1;
+            entry.rows.push(IndexedRunRow {
+                rowid,
+                resource: result.resource,
+                decision_rank: 5,
+                outcome_mask: OUTCOME_ERROR,
+                scores: Vec::new(),
+            });
+            continue;
+        }
+        let outcomes: BTreeMap<String, Outcome> = questions
+            .iter()
+            .filter_map(|q| Some((q.id.clone(), decide(q, &result.answers)?)))
+            .collect();
+        for question in questions {
+            if !outcomes.contains_key(&question.id) {
+                entry
+                    .questions
+                    .entry(question.id.clone())
+                    .or_default()
+                    .not_asked += 1;
+            }
+        }
+        let mut sort_scores: Vec<(String, f64)> =
+            Vec::with_capacity(outcomes.len() + result.answers.len());
+        for (id, outcome) in &outcomes {
+            if let Some(s) = outcome.exclusion.or_else(|| {
+                let top = outcome.top.as_ref()?;
+                result.answers.get(&option_key(id, top)).copied()
+            }) {
+                sort_scores.push((id.clone(), s));
+            }
+        }
+        for (k, &v) in &result.answers {
+            if !outcomes.contains_key(k) {
+                sort_scores.push((k.clone(), v));
+            }
+        }
+        if result.answers.is_empty() {
+            totals.not_asked += 1;
+            entry.rows.push(IndexedRunRow {
+                rowid,
+                resource: result.resource,
+                decision_rank: 4,
+                outcome_mask: OUTCOME_NOT_ASKED,
+                scores: sort_scores,
+            });
+            continue;
+        }
+        let excluded = outcomes.values().any(|o| o.excluded);
+        let review = outcomes.values().any(|o| o.review);
+        let tagged = outcomes.values().any(|o| !o.tags.is_empty());
+        let mut mask = 0u8;
+        let decision_rank = if excluded {
+            totals.excluded += 1;
+            mask |= OUTCOME_EXCLUDE;
+            0
+        } else if review {
+            totals.review += 1;
+            mask |= OUTCOME_REVIEW;
+            1
+        } else {
+            totals.kept += 1;
+            mask |= OUTCOME_KEEP;
+            if tagged { 2 } else { 3 }
+        };
+        if tagged {
+            totals.tagged += 1;
+            mask |= OUTCOME_TAG;
+        }
+        for (id, outcome) in &outcomes {
+            let counts = entry.questions.entry(id.clone()).or_default();
+            counts.excluded += usize::from(outcome.excluded);
+            counts.review += usize::from(outcome.review);
+            counts.tagged += usize::from(!outcome.tags.is_empty());
+            if let Some(top) = &outcome.top {
+                *counts.top.entry(top.clone()).or_default() += 1;
+            }
+            for tag in &outcome.tags {
+                *counts.tags.entry(tag.clone()).or_default() += 1;
+            }
+        }
+        entry.rows.push(IndexedRunRow {
+            rowid,
+            resource: result.resource,
+            decision_rank,
+            outcome_mask: mask,
+            scores: sort_scores,
+        });
+    }
+}
+
+fn sync_cached_run<'a>(
+    cache: &'a mut HashMap<(PathBuf, String), CachedRunIndex>,
+    store: &Store,
+    classifications: &Classifications,
+    id: &str,
+    questions: &[Question],
+    qfp: &str,
+) -> anyhow::Result<&'a CachedRunIndex> {
+    let key = (store.root().to_path_buf(), id.to_string());
+    let needs_reset = cache
+        .get(&key)
+        .is_none_or(|entry| entry.questions_fp != qfp);
+    if needs_reset {
+        if cache.len() >= 32 {
+            cache.clear();
+        }
+        cache.insert(
+            key.clone(),
+            CachedRunIndex {
+                questions_fp: qfp.to_string(),
+                last_rowid: 0,
+                scored: 0,
+                documents: OutcomeTotals::default(),
+                questions: BTreeMap::new(),
+                rows: Vec::new(),
+            },
+        );
+    }
+    let entry = cache.get_mut(&key).expect("inserted above");
+    let new_rows = classifications.results_since(id, entry.last_rowid)?;
+    if !new_rows.is_empty() {
+        fold_run_rows(entry, questions, new_rows);
+    }
+    Ok(cache.get(&key).expect("present"))
+}
+
+fn cached_run_outcomes(
+    store: &Store,
+    classifications: &Classifications,
+    id: &str,
+    questions: &[Question],
+    qfp: &str,
+) -> anyhow::Result<OutcomeTotals> {
+    let mut cache = RUN_INDEX_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+    let entry = sync_cached_run(&mut cache, store, classifications, id, questions, qfp)?;
+    Ok(entry.documents.clone())
+}
+
+fn cached_run_detail(
+    store: &Store,
+    classifications: &Classifications,
+    id: &str,
+    questions: &[Question],
+    query: &RunDetailQuery,
+    live: bool,
+    qfp: &str,
+) -> anyhow::Result<(RunView, Vec<RunResult>)> {
+    let page = query.page.max(1);
+    let page_size = query.page_size.clamp(1, 500);
+    let (mut view, page_rowids) = {
+        let mut cache = RUN_INDEX_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+        let entry = sync_cached_run(&mut cache, store, classifications, id, questions, qfp)?;
+        let required_mask = match query.outcome.as_str() {
+            "exclude" => Some(OUTCOME_EXCLUDE),
+            "review" => Some(OUTCOME_REVIEW),
+            "tag" => Some(OUTCOME_TAG),
+            "keep" => Some(OUTCOME_KEEP),
+            "not_asked" => Some(OUTCOME_NOT_ASKED),
+            "error" => Some(OUTCOME_ERROR),
+            _ => None,
+        };
+        let mut indices: Vec<usize> = match required_mask {
+            Some(mask) => entry
+                .rows
+                .iter()
+                .enumerate()
+                .filter_map(|(i, r)| (r.outcome_mask & mask != 0).then_some(i))
+                .collect(),
+            None => (0..entry.rows.len()).collect(),
+        };
+        if !query.sort.is_empty() {
+            let key = query.sort.as_str();
+            let ascending = match query.direction.as_str() {
+                "asc" => true,
+                "desc" => false,
+                _ => key == "resource" || key == "decision",
+            };
+            let rows = &entry.rows;
+            if key == "resource" {
+                indices.sort_by(|&a, &b| {
+                    let ord = rows[a].resource.cmp(&rows[b].resource);
+                    if ascending { ord } else { ord.reverse() }
+                });
+            } else if key == "decision" {
+                indices.sort_by(|&a, &b| {
+                    let ord = rows[a].decision_rank.cmp(&rows[b].decision_rank);
+                    if ascending { ord } else { ord.reverse() }
+                });
+            } else {
+                let score_of = |i: usize| -> Option<f64> {
+                    rows[i]
+                        .scores
+                        .iter()
+                        .find(|(k, _)| k == key)
+                        .map(|(_, v)| *v)
+                };
+                indices.sort_by(|&a, &b| match (score_of(a), score_of(b)) {
+                    (Some(x), Some(y)) => {
+                        let ord = x.total_cmp(&y);
+                        if ascending { ord } else { ord.reverse() }
+                    }
+                    (Some(_), None) => std::cmp::Ordering::Less,
+                    (None, Some(_)) => std::cmp::Ordering::Greater,
+                    (None, None) => std::cmp::Ordering::Equal,
+                });
+            }
+        }
+        let result_total = indices.len();
+        let offset = (page - 1).saturating_mul(page_size);
+        let rowids: Vec<i64> = indices
+            .into_iter()
+            .skip(offset)
+            .take(page_size)
+            .map(|i| entry.rows[i].rowid)
+            .collect();
+        let view = RunView {
+            page,
+            page_size,
+            result_total,
+            scored: entry.scored,
+            input_total: 0,
+            documents: entry.documents.clone(),
+            questions: entry.questions.clone(),
+            in_flight: Vec::new(),
+            recent: Vec::new(),
+        };
+        (view, rowids)
+    };
+    let attach_outcomes = |mut result: RunResult| -> RunResult {
+        if result.error.is_none() {
+            result.outcomes = questions
+                .iter()
+                .filter_map(|q| Some((q.id.clone(), decide(q, &result.answers)?)))
+                .collect();
+        }
+        result
+    };
+    if live {
+        view.recent = classifications
+            .results_recent(id, RECENT_RESULTS)?
+            .into_iter()
+            .map(attach_outcomes)
+            .collect();
+    }
+    let page_results: Vec<RunResult> = classifications
+        .results_by_rowids(&page_rowids)?
+        .into_iter()
+        .map(attach_outcomes)
+        .collect();
+    Ok((view, page_results))
 }
 
 /// Every score key whose question holds a review floor, with the band it is held in:
@@ -3703,29 +4904,39 @@ fn evaluate_question(
     let has_yes = pairs.iter().any(|(yes, _)| *yes);
     let has_no = pairs.iter().any(|(yes, _)| !*yes);
     if has_yes && has_no {
-        let f1 = |threshold: f64| -> f64 {
-            let (tp, fp, fn_, _) = counts(threshold);
-            if tp == 0 {
+        // O(R log R) sweep: sort pairs descending by score, walk candidate thresholds from
+        // highest to lowest maintaining running (tp, fp, fn_). Ties go to the higher threshold.
+        pairs.sort_by(|a, b| b.1.total_cmp(&a.1));
+        let total_yes = pairs.iter().filter(|(yes, _)| *yes).count();
+        let mut candidates: Vec<f64> = pairs.iter().map(|(_, score)| *score).collect();
+        candidates.push(question.threshold);
+        candidates.sort_by(|a, b| b.total_cmp(a));
+        candidates.dedup();
+        let mut tp = 0usize;
+        let mut fp = 0usize;
+        let mut idx = 0usize;
+        let mut best: Option<(f64, f64)> = None;
+        for threshold in candidates {
+            while idx < pairs.len() && pairs[idx].1 >= threshold {
+                if pairs[idx].0 {
+                    tp += 1;
+                } else {
+                    fp += 1;
+                }
+                idx += 1;
+            }
+            let fn_ = total_yes - tp;
+            let score = if tp == 0 {
                 0.0
             } else {
                 2.0 * tp as f64 / (2 * tp + fp + fn_) as f64
+            };
+            // Since we iterate highest threshold first, strictly greater replaces; equal keeps higher.
+            match best {
+                Some((_, top)) if score <= top => {}
+                _ => best = Some((threshold, score)),
             }
-        };
-        let mut candidates: Vec<f64> = pairs.iter().map(|(_, score)| *score).collect();
-        candidates.push(question.threshold);
-        candidates.sort_by(|a, b| a.total_cmp(b));
-        candidates.dedup();
-        // Ties go to the higher threshold: the stricter of two equally good lines.
-        let best = candidates
-            .iter()
-            .copied()
-            .fold(None::<(f64, f64)>, |best, threshold| {
-                let score = f1(threshold);
-                match best {
-                    Some((_, top)) if top > score => best,
-                    _ => Some((threshold, score)),
-                }
-            });
+        }
         out.suggested_threshold = best.map(|(threshold, _)| threshold);
     }
     out

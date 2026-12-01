@@ -24,9 +24,11 @@ export const signUp = (credentials: Credentials & { name: string }) => settle(au
 /** Signs with the browser's Nostr extension. The key never leaves it. */
 export const signInWithNostr = () => settle(auth => auth.signIn.nostr(), 'Nostr sign-in failed. Install a Nostr signer extension and try again.')
 
+import { clearPersistedQueryCache } from './query-persist'
+
 /** Ends the session and reloads from the sign-in page, so nothing read for this account stays cached. */
 export async function signOut() {
-  await (await client()).signOut()
+  await Promise.allSettled([(await client()).signOut(), clearPersistedQueryCache()])
   window.location.assign('/web/login')
 }
 

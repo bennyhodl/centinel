@@ -48,38 +48,27 @@ const cardHeight = (question: Question) => {
   return 94 + lines * 21 + Math.ceil(outcomesOf(question).length / 2) * 40
 }
 
-function layout(chain: TreeQuestion[], data: Omit<CardData, 'question' | 'source' | 'dirty' | 'reached'> & { isDirty: (question: TreeQuestion) => boolean }) {
+function computePositions(chain: TreeQuestion[]): Map<string, { x: number; y: number }> {
+  const positions = new Map<string, { x: number; y: number }>()
+  if (!chain.length) return positions
   const graph = new dagre.graphlib.Graph()
   graph.setGraph({ rankdir: 'TB', nodesep: 56, ranksep: 84 })
   graph.setDefaultEdgeLabel(() => ({}))
-  const reached = new Map<string, boolean>([[chain[0].localKey, true]])
-  const edges: BuiltInEdge[] = []
   for (const question of chain) {
     graph.setNode(question.localKey, { width: CARD_WIDTH, height: cardHeight(question) })
-    const lit = reached.get(question.localKey) ? answered(question, data.answers) : undefined
     for (const branch of outcomesOf(question)) {
       if (!branch.tag) continue
-      for (const child of chain.filter(c => c.when === branch.tag)) {
-        const on = lit === branch.label
-        reached.set(child.localKey, Boolean(reached.get(question.localKey) && on))
-        graph.setEdge(question.localKey, child.localKey)
-        edges.push({
-          id: `${question.localKey}>${child.localKey}`, source: question.localKey, sourceHandle: branch.tag, target: child.localKey, type: 'smoothstep',
-          pathOptions: { borderRadius: 14 },
-          style: on ? { stroke: 'var(--flame)', strokeWidth: 2.5 } : data.testing ? { stroke: 'var(--input)', strokeWidth: 1.5, strokeDasharray: '5 5' } : { stroke: 'var(--stone)', strokeWidth: 1.5 },
-        })
+      for (const child of chain) {
+        if (child.when === branch.tag) graph.setEdge(question.localKey, child.localKey)
       }
     }
   }
   dagre.layout(graph)
-  const nodes: CardNode[] = chain.map((question, index) => {
+  for (const question of chain) {
     const { x, y, width, height } = graph.node(question.localKey)
-    return {
-      id: question.localKey, type: 'question', position: { x: x - width / 2, y: y - height / 2 },
-      data: { ...data, question, source: index === 0, dirty: data.isDirty(question), reached: reached.get(question.localKey) ?? false },
-    }
-  })
-  return { nodes, edges }
+    positions.set(question.localKey, { x: x - width / 2, y: y - height / 2 })
+  }
+  return positions
 }
 
 const nodeTypes = { question: QuestionCard }
@@ -88,10 +77,37 @@ const nodeTypes = { question: QuestionCard }
 export function QuestionFlow({ chain, isDirty, answers, onEdit, onDelete, onFollow, onToggle, children }: Omit<CardData, 'question' | 'source' | 'dirty' | 'reached' | 'testing'> & { chain: TreeQuestion[]; isDirty: (question: TreeQuestion) => boolean; children?: ReactNode }) {
   const testing = Boolean(answers)
   const [theme] = useTheme()
-  const { nodes, edges } = useMemo(
-    () => chain.length ? layout(chain, { isDirty, answers, testing, onEdit, onDelete, onFollow, onToggle }) : { nodes: [], edges: [] },
-    [chain, isDirty, answers, testing, onEdit, onDelete, onFollow, onToggle],
-  )
+  const geometryKey = chain.map(q => `${q.localKey}|${q.when ?? ''}|${cardHeight(q)}|${outcomesOf(q).map(b => b.tag ?? '').join(',')}`).join(';')
+  // Re-run dagre layout only when topology or card dimensions change, not on every render/callback.
+  const positions = useMemo(() => computePositions(chain), [geometryKey])
+  const { nodes, edges } = useMemo(() => {
+    if (!chain.length) return { nodes: [] as CardNode[], edges: [] as BuiltInEdge[] }
+    const reached = new Map<string, boolean>([[chain[0].localKey, true]])
+    const edges: BuiltInEdge[] = []
+    for (const question of chain) {
+      const lit = reached.get(question.localKey) ? answered(question, answers) : undefined
+      for (const branch of outcomesOf(question)) {
+        if (!branch.tag) continue
+        for (const child of chain) {
+          if (child.when !== branch.tag) continue
+          const on = lit === branch.label
+          reached.set(child.localKey, Boolean(reached.get(question.localKey) && on))
+          edges.push({
+            id: `${question.localKey}>${child.localKey}`, source: question.localKey, sourceHandle: branch.tag, target: child.localKey, type: 'smoothstep',
+            pathOptions: { borderRadius: 14 },
+            style: on ? { stroke: 'var(--flame)', strokeWidth: 2.5 } : testing ? { stroke: 'var(--input)', strokeWidth: 1.5, strokeDasharray: '5 5' } : { stroke: 'var(--stone)', strokeWidth: 1.5 },
+          })
+        }
+      }
+    }
+    const nodes: CardNode[] = chain.map((question, index) => ({
+      id: question.localKey,
+      type: 'question',
+      position: positions.get(question.localKey) ?? { x: 0, y: 0 },
+      data: { question, source: index === 0, dirty: isDirty(question), reached: reached.get(question.localKey) ?? false, testing, answers, onEdit, onDelete, onFollow, onToggle },
+    }))
+    return { nodes, edges }
+  }, [chain, positions, isDirty, answers, testing, onEdit, onDelete, onFollow, onToggle])
   return <ReactFlow colorMode={theme} nodes={nodes} edges={edges} nodeTypes={nodeTypes} fitView fitViewOptions={{ padding: 0.2, maxZoom: 1 }} minZoom={0.15} maxZoom={1.75}
     nodesDraggable={false} nodesConnectable={false} elementsSelectable={false} onNodeClick={(_, node) => onEdit(node.id)} proOptions={{ hideAttribution: true }}>
     <Background variant={BackgroundVariant.Dots} gap={18} size={1.4} color="var(--dot)" bgColor="var(--canvas)" />

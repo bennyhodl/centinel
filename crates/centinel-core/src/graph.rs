@@ -33,7 +33,10 @@
 //! names pages as evidence; a map can afford one changed page's links being a run stale,
 //! and `crumbs --rescan` compacts the ledger to exactly the current rows anyway.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::path::PathBuf;
+use std::sync::{LazyLock, Mutex};
+use std::time::UNIX_EPOCH;
 
 use serde::{Deserialize, Serialize};
 
@@ -233,14 +236,75 @@ impl Default for Filter {
     }
 }
 
+type GraphStamp = (
+    Vec<(String, bool, BTreeMap<String, u64>, LedgerStamp)>,
+    Option<(u64, u128)>,
+);
+
+static GRAPH_CACHE: LazyLock<Mutex<HashMap<PathBuf, (GraphStamp, Graph)>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
+
+fn file_mtime_len(path: &std::path::Path) -> Option<(u64, u128)> {
+    let meta = std::fs::metadata(path).ok()?;
+    let mtime = meta
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    Some((meta.len(), mtime))
+}
+
 impl Graph {
     /// The whole graph, from every source's linkage and the operator's rulings.
     pub async fn read(store: &Store) -> anyhow::Result<Self> {
         let defined = crate::catalog::Sources::new(store).list().await?;
-        let claimants = crumbs::claimants(store).await?;
+        let mut source_stamps = Vec::with_capacity(defined.len());
+        for source in &defined {
+            let id = SourceId::new(source.id.clone())?;
+            let log_sizes = store.log_sizes(&id).await?;
+            let ledger_stamp = Ledger::new(store, id).stamp().await?;
+            source_stamps.push((
+                source.id.clone(),
+                source.is_enabled(),
+                log_sizes,
+                ledger_stamp,
+            ));
+        }
+        let decisions_stamp = file_mtime_len(&store.decisions_path());
+        let stamp: GraphStamp = (source_stamps, decisions_stamp);
+        let key = store.root().to_path_buf();
+        if let Some((_, cached)) = GRAPH_CACHE
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(&key)
+            .filter(|(s, _)| *s == stamp)
+            .cloned()
+        {
+            return Ok(cached);
+        }
+
         let summaries = crate::summary::Summaries::new(store);
         let linkages = Linkages::new(store);
         let decisions = Decisions::new(store).current().await?;
+
+        // Read each source's summary once and build both claimants and source nodes from it.
+        let mut source_summaries = Vec::with_capacity(defined.len());
+        let mut claimants: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+        for source in &defined {
+            let id = SourceId::new(source.id.clone())?;
+            let summary = summaries.get(&id).await?;
+            if let Some(host) = source.site_host() {
+                claimants.entry(host).or_default().insert(source.id.clone());
+            }
+            for host in &summary.claimed_hosts {
+                claimants
+                    .entry(host.clone())
+                    .or_default()
+                    .insert(source.id.clone());
+            }
+            source_summaries.push((source, id, summary));
+        }
 
         let mut nodes = Vec::with_capacity(defined.len());
         // Keyed by (from, to), because two hosts one source claims — `tampa.gov` and
@@ -248,8 +312,7 @@ impl Graph {
         let mut edges: BTreeMap<(String, String), Edge> = BTreeMap::new();
         let mut hosts: BTreeMap<String, (usize, usize, usize)> = BTreeMap::new();
 
-        for source in &defined {
-            let id = SourceId::new(source.id.clone())?;
+        for (source, id, summary) in source_summaries {
             let acquisition = source.acquisition()?;
             nodes.push(Node::Source {
                 id: Node::source_id(&source.id),
@@ -258,7 +321,7 @@ impl Graph {
                 target: acquisition.target().to_string(),
                 host: source.site_host(),
                 enabled: source.is_enabled(),
-                addresses: summaries.get(&id).await?.resources,
+                addresses: summary.resources,
             });
 
             let from = Node::source_id(&source.id);
@@ -356,12 +419,18 @@ impl Graph {
                 .count(),
         };
         nodes.extend(host_nodes);
-        Ok(Self {
+        let built = Self {
             nodes,
             edges,
             totals,
             truncated: false,
-        })
+        };
+        let mut cache = GRAPH_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+        if cache.len() > 16 {
+            cache.clear();
+        }
+        cache.insert(key, (stamp, built.clone()));
+        Ok(built)
     }
 
     /// The graph a reader asked for. Sources always stay; a host stays while an edge
@@ -474,8 +543,13 @@ impl HostDetail {
         let mut carriers_by_source: BTreeMap<String, (Vec<crumbs::Carrier>, usize)> =
             BTreeMap::new();
         let mut example: Option<String> = None;
+        let linkages = Linkages::new(store);
         for source in &defined {
             let id = SourceId::new(source.id.clone())?;
+            // Skip sources whose cached linkage does not mention this host at all.
+            if !linkages.get(&id).await?.hosts.contains_key(&host) {
+                continue;
+            }
             let rows = Ledger::new(store, id).current().await?;
             let mut trail = Trail::default();
             let mut links = 0;

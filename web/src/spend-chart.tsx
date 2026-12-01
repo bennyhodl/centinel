@@ -1,4 +1,4 @@
-import { useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { formatPeriod, formatTokens, formatUsd, modelLabel, type Metric, type PeriodTotals, type Window } from './spend-logic'
 
 /**
@@ -98,30 +98,57 @@ export function SpendChart({ models, colors, periods, metric, resolution }: {
   }, [periods, models, metric])
 
   const [hover, setHover] = useState<number | null>(null)
-  const [pointer, setPointer] = useState<Point>({ x: 0, y: 0 })
   const plotRef = useRef<HTMLDivElement>(null)
   const tipRef = useRef<HTMLDivElement>(null)
-  const [tip, setTip] = useState<Point>({ x: 0, y: 0 })
+  const boundsRef = useRef<DOMRect | null>(null)
+  const pointerRef = useRef<Point>({ x: 0, y: 0 })
+  const rafRef = useRef<number | null>(null)
   const format = metric === 'tokens' ? formatTokens : formatUsd
 
-  // Beside the pointer, flipped to the other side when it would leave the plot.
-  useLayoutEffect(() => {
+  const positionTip = () => {
     const plot = plotRef.current
     const box = tipRef.current
-    if (hover === null || !plot || !box) return
+    if (!plot || !box) return
+    const { x, y } = pointerRef.current
     const gap = 12
-    const left = pointer.x + gap + box.offsetWidth <= plot.clientWidth ? pointer.x + gap : pointer.x - gap - box.offsetWidth
-    const top = pointer.y + gap + box.offsetHeight <= plot.clientHeight ? pointer.y + gap : pointer.y - gap - box.offsetHeight
-    setTip({ x: Math.min(Math.max(0, left), Math.max(0, plot.clientWidth - box.offsetWidth)), y: Math.min(Math.max(0, top), Math.max(0, plot.clientHeight - box.offsetHeight)) })
-  }, [hover, pointer])
+    const maxLeft = Math.max(0, plot.clientWidth - box.offsetWidth)
+    const maxTop = Math.max(0, plot.clientHeight - box.offsetHeight)
+    const left = x + gap + box.offsetWidth <= plot.clientWidth ? x + gap : x - gap - box.offsetWidth
+    const top = y + gap + box.offsetHeight <= plot.clientHeight ? y + gap : y - gap - box.offsetHeight
+    box.style.transform = `translate3d(${Math.min(Math.max(0, left), maxLeft)}px, ${Math.min(Math.max(0, top), maxTop)}px, 0)`
+  }
+
+  useEffect(() => {
+    if (hover !== null) positionTip()
+  }, [hover])
+
+  useEffect(() => () => { if (rafRef.current !== null) cancelAnimationFrame(rafRef.current) }, [])
+
+  const enter = () => {
+    boundsRef.current = plotRef.current?.getBoundingClientRect() ?? null
+  }
 
   const move = (event: React.MouseEvent<HTMLDivElement>) => {
-    const bounds = plotRef.current?.getBoundingClientRect()
+    const bounds = boundsRef.current ?? plotRef.current?.getBoundingClientRect()
     if (!bounds?.width || !periods.length) return
+    boundsRef.current = bounds
     const x = Math.min(bounds.width, Math.max(0, event.clientX - bounds.left))
     const y = Math.min(bounds.height, Math.max(0, event.clientY - bounds.top))
-    setPointer({ x, y })
-    setHover(Math.round(x / bounds.width * (periods.length - 1)))
+    pointerRef.current = { x, y }
+    const next = Math.round(x / bounds.width * (periods.length - 1))
+    setHover(current => current === next ? current : next)
+    if (rafRef.current === null) {
+      rafRef.current = requestAnimationFrame(() => {
+        rafRef.current = null
+        positionTip()
+      })
+    }
+  }
+
+  const leave = () => {
+    boundsRef.current = null
+    if (rafRef.current !== null) { cancelAnimationFrame(rafRef.current); rafRef.current = null }
+    setHover(null)
   }
 
   const hovered = hover === null ? undefined : periods[hover]
@@ -132,7 +159,7 @@ export function SpendChart({ models, colors, periods, metric, resolution }: {
       <div className="relative h-56 w-14 shrink-0">
         {scale.ticks.map(tick => <span key={tick} className="absolute right-0 -translate-y-1/2 text-[10px] text-muted-foreground tabular-nums" style={{ top: `${toY(tick, scale.max) / VIEW_HEIGHT * 100}%` }}>{tick === 0 ? '0' : format(tick)}</span>)}
       </div>
-      <div ref={plotRef} className="relative h-56 flex-1" onMouseMove={move} onMouseLeave={() => setHover(null)}>
+      <div ref={plotRef} className="relative h-56 flex-1" onMouseEnter={enter} onMouseMove={move} onMouseLeave={leave}>
         <svg className="h-full w-full" viewBox={`0 0 ${VIEW_WIDTH} ${VIEW_HEIGHT}`} preserveAspectRatio="none" role="img" aria-label={`${resolution === 'hour' ? 'Hourly' : 'Daily'} ${metric === 'tokens' ? 'tokens' : 'cost'} by model`}>
           {scale.ticks.map(tick => <line key={tick} x1={0} x2={VIEW_WIDTH} y1={toY(tick, scale.max)} y2={toY(tick, scale.max)} stroke="currentColor" strokeWidth={1} className="text-border" vectorEffect="non-scaling-stroke" />)}
           {/* Fills first, then every stroke, so no series covers another's line. */}
@@ -141,7 +168,7 @@ export function SpendChart({ models, colors, periods, metric, resolution }: {
           {paths.map(({ model, line }) => <path key={model} d={line} fill="none" stroke={colors.get(model)} strokeWidth={2} vectorEffect="non-scaling-stroke" className={morph} />)}
           {hover !== null && <line x1={hover * stepX} x2={hover * stepX} y1={PLOT_TOP} y2={VIEW_HEIGHT} stroke="currentColor" strokeWidth={1} className="text-muted-foreground" vectorEffect="non-scaling-stroke" />}
         </svg>
-        {hovered && <div ref={tipRef} className="pointer-events-none absolute z-10 min-w-40 max-w-full rounded-xl border border-border/50 bg-popover/85 px-2.5 py-2 text-xs shadow-lg backdrop-blur-md" style={{ left: tip.x, top: tip.y }}>
+        {hovered && <div ref={tipRef} className="pointer-events-none absolute top-0 left-0 z-10 min-w-40 max-w-full rounded-xl border border-border/50 bg-popover/85 px-2.5 py-2 text-xs shadow-lg backdrop-blur-md will-change-transform">
           <div className="mb-1 text-muted-foreground">{formatPeriod(hovered.period, resolution)}</div>
           {models.map(model => <div key={model} className="flex items-center justify-between gap-3">
             <span className="flex min-w-0 items-center gap-1.5 text-muted-foreground"><span className="size-2 shrink-0 rounded-full" style={{ backgroundColor: colors.get(model) }} /><span className="truncate">{modelLabel(model)}</span></span>
