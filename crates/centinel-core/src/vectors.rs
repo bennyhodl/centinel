@@ -625,6 +625,46 @@ async fn connect(dir: &Path) -> anyhow::Result<lancedb::Connection> {
         .await?)
 }
 
+#[derive(Clone, PartialEq, Eq)]
+struct VersionsStamp {
+    mtime_nanos: u128,
+    count: usize,
+    #[cfg(unix)]
+    ino: u64,
+}
+
+fn versions_dir_stamp(versions_dir: &Path) -> Option<VersionsStamp> {
+    let meta = std::fs::metadata(versions_dir).ok()?;
+    let mtime_nanos = meta
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let count = std::fs::read_dir(versions_dir).ok()?.count();
+    #[cfg(unix)]
+    let ino = {
+        use std::os::unix::fs::MetadataExt;
+        meta.ino()
+    };
+    Some(VersionsStamp {
+        mtime_nanos,
+        count,
+        #[cfg(unix)]
+        ino,
+    })
+}
+
+struct CachedVectorTable {
+    stamp: VersionsStamp,
+    table: VectorTable,
+    is_empty: bool,
+}
+
+static VECTOR_TABLE_CACHE: std::sync::LazyLock<
+    std::sync::Mutex<std::collections::HashMap<std::path::PathBuf, CachedVectorTable>>,
+> = std::sync::LazyLock::new(|| std::sync::Mutex::new(std::collections::HashMap::new()));
+
 async fn has_table(db: &lancedb::Connection, name: &str) -> anyhow::Result<bool> {
     Ok(db.table_names().execute().await?.iter().any(|n| n == name))
 }
@@ -662,6 +702,45 @@ impl VectorTable {
             dims,
             config: VectorsConfig::default(),
         })
+    }
+
+    /// Opens an existing table, keeping a warm [`VectorTable`] (and its LanceDB index &
+    /// metadata caches plus `is_empty` state) in process memory as long as the table's
+    /// `_versions` directory has not changed. Automatically reopens after any embed, repair,
+    /// adopt, or vector-sync commit.
+    pub async fn open_existing_cached(dir: &Path) -> anyhow::Result<(Self, bool)> {
+        let versions_dir = dir.join(format!("{TABLE}.lance")).join("_versions");
+        let stamp_before = versions_dir_stamp(&versions_dir);
+        if let Some(stamp) = &stamp_before
+            && let Some(hit) = VECTOR_TABLE_CACHE
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .get(dir)
+                .filter(|entry| &entry.stamp == stamp)
+                .map(|entry| (entry.table.clone(), entry.is_empty))
+        {
+            return Ok(hit);
+        }
+        let table = Self::open_existing(dir).await?;
+        let is_empty = table.is_empty().await?;
+        // Only cache when `_versions` did not advance mid-open, so a concurrent embed commit
+        // can never pin a stale handle under the newer version stamp.
+        let stamp_after = versions_dir_stamp(&versions_dir);
+        if let Some(stamp) = stamp_after.filter(|after| stamp_before.as_ref() == Some(after)) {
+            let mut cache = VECTOR_TABLE_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+            if cache.len() >= 8 && !cache.contains_key(dir) {
+                cache.clear();
+            }
+            cache.insert(
+                dir.to_path_buf(),
+                CachedVectorTable {
+                    stamp,
+                    table: table.clone(),
+                    is_empty,
+                },
+            );
+        }
+        Ok((table, is_empty))
     }
 
     /// Opens an existing table, taking the space and the width **from it**.

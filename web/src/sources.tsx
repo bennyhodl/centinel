@@ -1,4 +1,4 @@
-import { useState, type ReactNode } from 'react'
+import { useMemo, useState, type ReactNode } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Link, useNavigate } from '@tanstack/react-router'
 import { CircleCheck, CirclePlay, Ellipsis, ListChecks, Microscope, Pause, Play, Plus, ScrollText, Search, Settings, Trash2, Undo2, X } from 'lucide-react'
@@ -7,7 +7,8 @@ import { AddSource } from './add-source'
 import { SourceSettings } from './source-settings'
 import { InvestigateDialog, useInvestigate } from './investigate'
 import { queries } from './queries'
-import { Bar, LogLine, StopJobButton as StopButton, useJobs, useOpenJob } from './jobs'
+import { Bar, useJobs, useOpenJob } from './jobs'
+import { LogLine, StopJobButton as StopButton } from './job-drawer'
 import { activeJobs, activeParts, jobTitle, partStage } from './job-state'
 import { number, plural, tail, when } from './format'
 import { SourceIcon } from './host-icon'
@@ -45,10 +46,15 @@ export function Sources() {
   const [selected, setSelected] = useState<ReadonlySet<string>>(new Set())
   const [removing, setRemoving] = useState(false)
 
-  const all = data?.sources ?? []
-  const rows = all.filter(source => !source.removed).map(source => ({ source, standing: standing(source, job) }))
-  const removed = all.filter(source => source.removed)
-  const waiting = rows.filter(row => needsYou(row.standing))
+  const { rows, removed, waiting, enabled, totalCollected } = useMemo(() => {
+    const all = data?.sources ?? []
+    const rows = all.filter(source => !source.removed).map(source => ({ source, standing: standing(source, job) }))
+    const removed = all.filter(source => source.removed)
+    const waiting = rows.filter(row => needsYou(row.standing))
+    const enabled = rows.filter(({ source }) => source.enabled).map(({ source }) => source.id)
+    const totalCollected = rows.reduce((sum, { source }) => sum + source.stages.collected, 0)
+    return { rows, removed, waiting, enabled, totalCollected }
+  }, [data?.sources, job])
   const words = find.trim().toLowerCase()
   const shown = (onlyNeedsYou ? waiting : rows).filter(({ source }) => !words || source.id.toLowerCase().includes(words) || source.target.toLowerCase().includes(words))
   // A selection is of sources still here; one removed or renamed elsewhere drops out of it.
@@ -66,13 +72,12 @@ export function Sources() {
     mutationFn: (change: (id: string) => Promise<unknown>) => Promise.all(picked.map(source => change(source.id))),
     onSuccess: () => { clear(); refresh() },
   })
-  const enabled = rows.filter(({ source }) => source.enabled).map(({ source }) => source.id)
   const allPaused = picked.length > 0 && picked.every(source => !source.enabled)
   const busy = Boolean(lane) || run.isPending
   const held = lane ? 'Another run holds the lane. It can start when that one finishes.' : undefined
 
   return <>
-    <PageHeader title="Sources" detail={data ? `${plural(rows.length, 'source')} · ${plural(rows.reduce((sum, { source }) => sum + source.stages.collected, 0), 'document')}` : undefined}>
+    <PageHeader title="Sources" detail={data ? `${plural(rows.length, 'source')} · ${plural(totalCollected, 'document')}` : undefined}>
       <div className="flex w-full max-w-2xl items-center gap-2">
         <label className="relative min-w-0 flex-1">
           <Search className="pointer-events-none absolute top-1/2 left-2.5 size-4 -translate-y-1/2 text-muted-foreground" />
@@ -407,11 +412,12 @@ function Stand({ label, of, got, main, detail, action }: { label: string; of: nu
   </div>
 }
 
-/** A part of the page that stays shut until asked for. */
+/** A part of the page that stays shut until asked for. Children mount only when opened. */
 function More({ title, aside, children }: { title: string; aside?: string; children: ReactNode }) {
-  return <details className="group border-b">
+  const [open, setOpen] = useState(false)
+  return <details className="group border-b" onToggle={event => setOpen(event.currentTarget.open)}>
     <summary className="flex cursor-pointer list-none items-center gap-2.5 py-2.5 text-sm text-muted-foreground hover:text-foreground"><span className="w-2 transition-transform group-open:rotate-90">›</span>{title}{aside && <span className="text-xs">· {aside}</span>}</summary>
-    <div className="pb-3 pl-[18px]">{children}</div>
+    {open && <div className="pb-3 pl-[18px]">{children}</div>}
   </details>
 }
 

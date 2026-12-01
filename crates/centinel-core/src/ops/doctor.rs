@@ -668,12 +668,42 @@ const REQUIREMENTS: [Requirement; 5] = [
 const POPPLER_MIN: &str = "22.02";
 
 /// Locates a binary, asks it for its version, and says what to run if it is missing or
-/// old.
+/// old. Results are cached for 5 minutes per `(name, PATH)` so `/workspace/admin/health`
+/// does not spawn ~20 subprocesses (including Python `yt-dlp`) on every poll.
 async fn probe(requirement: &Requirement, manager: Option<Manager>) -> Binary {
-    let path = which(requirement.name).await;
-    let version = match &path {
-        Some(_) => version_of(requirement.name).await,
-        None => None,
+    use std::collections::HashMap;
+    use std::sync::{LazyLock, Mutex};
+    use std::time::Instant;
+
+    type ProbeCacheMap = HashMap<(String, String), (Instant, Option<String>, Option<String>)>;
+
+    const PROBE_TTL: Duration = Duration::from_secs(300);
+    static PROBE_CACHE: LazyLock<Mutex<ProbeCacheMap>> =
+        LazyLock::new(|| Mutex::new(HashMap::new()));
+
+    let path_env = std::env::var("PATH").unwrap_or_default();
+    let cache_key = (requirement.name.to_string(), path_env);
+    let cached = PROBE_CACHE
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get(&cache_key)
+        .filter(|(at, _, _)| at.elapsed() < PROBE_TTL)
+        .map(|(_, p, v)| (p.clone(), v.clone()));
+
+    let (path, version) = match cached {
+        Some(hit) => hit,
+        None => {
+            let path = which(requirement.name).await;
+            let version = match &path {
+                Some(_) => version_of(requirement.name).await,
+                None => None,
+            };
+            PROBE_CACHE
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .insert(cache_key, (Instant::now(), path.clone(), version.clone()));
+            (path, version)
+        }
     };
     let mut binary = Binary {
         name: requirement.name.to_string(),
@@ -728,30 +758,50 @@ fn staleness(binary: &Binary) -> Option<String> {
 /// one command someone runs *because* something is already wrong.
 const PROBE_TIMEOUT: Duration = Duration::from_secs(10);
 
+/// Pure-Rust `PATH` lookup — eliminates spawning `sh -c "command -v ..."` 11+ times per
+/// `doctor` run.
 async fn which(name: &str) -> Option<String> {
-    let out = Tool::new("sh")
-        .arg("-c")
-        .arg(format!("command -v {name}"))
-        .timeout(PROBE_TIMEOUT)
-        .output()
-        .await
-        .ok()?;
-    if !out.status.success() {
-        return None;
+    if name.contains(std::path::MAIN_SEPARATOR) {
+        let p = std::path::Path::new(name);
+        return is_executable(p).then(|| p.display().to_string());
     }
-    let path = String::from_utf8_lossy(&out.stdout).trim().to_string();
-    (!path.is_empty()).then_some(path)
+    let path_var = std::env::var_os("PATH")?;
+    for dir in std::env::split_paths(&path_var) {
+        let candidate = dir.join(name);
+        if is_executable(&candidate) {
+            return Some(candidate.display().to_string());
+        }
+    }
+    None
 }
 
-/// Asks a binary its version by each flag in turn, and takes the first answer from one
-/// that succeeded.
-///
-/// Most tools take `--version`; ffmpeg takes `-version`; poppler's take `-v` and print to
-/// stderr, and `Output::first_line` is the one place that knows the streams disagree. An
-/// answer only counts with a zero exit: poppler 26 reads `--version` as a file name and
-/// prints `I/O Error: Couldn't open file '--version'`, which this took for its version.
+fn is_executable(path: &std::path::Path) -> bool {
+    let Ok(meta) = std::fs::metadata(path) else {
+        return false;
+    };
+    if !meta.is_file() {
+        return false;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        meta.permissions().mode() & 0o111 != 0
+    }
+    #[cfg(not(unix))]
+    {
+        true
+    }
+}
+
+/// Asks a binary its version by each flag in turn, trying its known flag first to avoid
+/// failing spawns (poppler tools take `-v`; ffmpeg takes `-version`).
 async fn version_of(program: &str) -> Option<String> {
-    for arg in ["--version", "-version", "-v"] {
+    let flags: &[&str] = match program {
+        "pdftotext" | "pdftoppm" => &["-v", "--version", "-version"],
+        "ffmpeg" => &["-version", "--version", "-v"],
+        _ => &["--version", "-version", "-v"],
+    };
+    for &arg in flags {
         let Ok(out) = Tool::new(program)
             .arg(arg)
             .timeout(PROBE_TIMEOUT)

@@ -8,7 +8,7 @@ import { Button } from '@/components/ui/button'
 import { Skeleton } from '@/components/ui/skeleton'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { money, number, plural, seconds, tail, when } from './format'
-import { again, asked, continuable, LiveRun, useRunDetail } from './live'
+import { again, continuable, LiveRun, useRunDetail } from './live'
 import { ResultsSection } from './results'
 import { DocumentLink, Empty, ErrorBox, PageHeader, Spinner } from './ui'
 
@@ -60,37 +60,35 @@ function Stat({ value, label, flame }: { value: string; label: string; flame?: b
 
 /** A finished run in the ledger, with the one thing to do with it next. */
 function HistoryRow({ summary, onOpen }: { summary: RunSummary; onOpen: (outcome: ResultOutcome) => void }) {
-  const detail = useRunDetail(summary.id, { page: 1, page_size: 1 })
-  const run = detail.data
-  const totals = run?.view?.documents
+  const totals = summary.outcomes
   const failed = summary.status === 'failed' || summary.status === 'interrupted' || summary.status === 'stopped'
-  const outcome = !totals ? ''
+  const outcome = !totals ? (failed ? `Stopped · ${summary.error || plural(summary.errors, 'error')}` : '')
     : failed ? `Stopped · ${summary.error ? summary.error : plural(totals.errors, 'error')}`
       : [totals.kept && `${number(totals.kept)} keep`, totals.tagged && `${number(totals.tagged)} tagged`, totals.excluded && `${number(totals.excluded)} exclude`, totals.not_asked && `${number(totals.not_asked)} not asked`, totals.errors && `${number(totals.errors)} errors`].filter(Boolean).join(' · ') || 'Nothing decided'
   return <div role="button" tabIndex={0} onClick={() => onOpen('')} onKeyDown={event => event.key === 'Enter' && onOpen('')} className="flex cursor-pointer items-center gap-6 border-b py-4 hover:bg-hover">
     <span className="grid w-36 shrink-0 gap-0.5"><b className="text-sm font-semibold">{when(summary.created_at)}</b><span className="text-xs text-muted-foreground">{seconds(summary.duration_ms)}{summary.cost_usd != null ? ` · ${money(summary.cost_usd)}` : ''}</span></span>
-    <span className="grid min-w-0 flex-1 gap-0.5"><span className="truncate text-sm">{run ? `${asked(run)} · ${plural(summary.document_count, 'document')}` : plural(summary.document_count, 'document')}</span><span className="truncate font-mono text-xs text-muted-foreground">{summary.id} · {summary.model}</span></span>
+    <span className="grid min-w-0 flex-1 gap-0.5"><span className="truncate text-sm">{summary.asked ? `${summary.asked} · ${plural(summary.document_count, 'document')}` : plural(summary.document_count, 'document')}</span><span className="truncate font-mono text-xs text-muted-foreground">{summary.id} · {summary.model}</span></span>
     <span className={`hidden w-56 shrink-0 truncate text-[13px] md:block ${failed ? 'text-destructive' : ''}`} title={outcome}>{outcome}</span>
-    <span className="flex w-52 shrink-0 justify-end" onClick={event => event.stopPropagation()}>{run && <NextStep run={run} onOpen={onOpen} />}</span>
+    <span className="flex w-52 shrink-0 justify-end" onClick={event => event.stopPropagation()}><NextStep summary={summary} onOpen={onOpen} /></span>
   </div>
 }
 
 /** The one thing to do with a run next: continue it, review what it was unsure of, or run it again. */
-function NextStep({ run, onOpen }: { run: Run; onOpen: (outcome: ResultOutcome) => void }) {
+function NextStep({ summary, onOpen }: { summary: RunSummary; onOpen: (outcome: ResultOutcome) => void }) {
   const client = useQueryClient()
   const navigate = route.useNavigate()
   const repeat = useMutation({
-    mutationFn: () => again(run),
+    mutationFn: async () => again(await api.runDetail(summary.id, { page: 1, page_size: 1 })),
     onSuccess: () => client.invalidateQueries({ queryKey: ['runs'] }),
   })
   const carryOn = useMutation({
-    mutationFn: () => api.continueRun(run.id),
+    mutationFn: () => api.continueRun(summary.id),
     onSuccess: continued => { client.invalidateQueries({ queryKey: ['runs'] }); navigate({ search: { run: continued.id, page: 1, outcome: '' } }) },
   })
-  if (continuable(run)) return <Button size="sm" disabled={carryOn.isPending} onClick={() => carryOn.mutate()}>{carryOn.isPending ? <Spinner /> : null}Continue</Button>
-  const review = run.view?.documents.review || 0
+  if (continuable(summary)) return <Button size="sm" disabled={carryOn.isPending} onClick={() => carryOn.mutate()}>{carryOn.isPending ? <Spinner /> : null}Continue</Button>
+  const review = summary.outcomes?.review || 0
   if (review) return <button type="button" onClick={() => onOpen('review')} className="h-8 rounded-md bg-flame-soft px-3 text-[13px] font-semibold text-flame-ink shadow-[inset_0_0_0_1px_var(--flame-line)]">Review {number(review)} →</button>
-  if (run.status === 'failed' || run.status === 'interrupted' || run.status === 'stopped') return <Button size="sm" variant="outline" disabled={repeat.isPending} onClick={() => repeat.mutate()}>{repeat.isPending ? <Spinner /> : <RotateCcw />}Run again</Button>
+  if (summary.status === 'failed' || summary.status === 'interrupted' || summary.status === 'stopped') return <Button size="sm" variant="outline" disabled={repeat.isPending} onClick={() => repeat.mutate()}>{repeat.isPending ? <Spinner /> : <RotateCcw />}Run again</Button>
   return <Button size="sm" variant="outline" onClick={() => onOpen('')}>Open</Button>
 }
 
@@ -105,7 +103,7 @@ function RunDetail({ run, view, setView, loading }: { run: Run; view: RunDetailQ
   const questions = run.effective_questions?.length ? run.effective_questions : run.questions
   const inputTotal = run.view?.input_total ?? run.inputs.length
   return <section className="min-w-0">
-    <LiveRun id={run.id} embedded onOutcome={outcome => setView({ ...view, outcome, page: 1 })}
+    <LiveRun id={run.id} initialRun={run} embedded onOutcome={outcome => setView({ ...view, outcome, page: 1 })}
       actions={<Button variant="outline" disabled={running || repeat.isPending || !inputTotal} onClick={() => repeat.mutate()}><RotateCcw />{repeat.isPending ? 'Starting…' : 'Run again'}</Button>} />
     {repeat.error && <ErrorBox error={repeat.error} />}
     <Tabs defaultValue="results"><TabsList><TabsTrigger value="results">Results</TabsTrigger><TabsTrigger value="questions">Questions</TabsTrigger><TabsTrigger value="inputs">Inputs · {number(inputTotal)}</TabsTrigger><TabsTrigger value="settings">Settings</TabsTrigger></TabsList>

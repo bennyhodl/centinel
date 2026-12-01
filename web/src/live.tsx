@@ -1,13 +1,15 @@
-import { useEffect, useState, type ReactNode } from 'react'
+import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useNavigate } from '@tanstack/react-router'
 import { ArrowRight, CircleAlert, CircleCheck, Play, X } from 'lucide-react'
-import { api, type Question, type ResultOutcome, type Run, type RunDetailQuery, type RunResult } from './api'
+import { api, type ResultOutcome, type Run, type RunDetailQuery, type RunResult, type RunSummary } from './api'
 import { queries } from './queries'
 import { Button } from '@/components/ui/button'
 import { compact, money, number, plural, seconds, tail } from './format'
-import { decisionOf, isChoice } from './policy'
-import { DecisionBadge, DocumentLink, ErrorBox, Pulse, Spinner } from './ui'
+import { answerSummary, decisionOf } from './policy'
+import { DecisionBadge, DocumentLink, ErrorBox, Spinner } from './ui'
+
+export { answerSummary }
 
 /** A run detail as a view asks for it; polls while the run is scoring. */
 export function useRunDetail(id: string, view: Partial<RunDetailQuery>, every = 1000) {
@@ -19,26 +21,10 @@ function useClock(on: boolean) {
   const [now, setNow] = useState(() => Date.now())
   useEffect(() => {
     if (!on) return
-    const timer = setInterval(() => setNow(Date.now()), 250)
+    const timer = setInterval(() => setNow(Date.now()), 1000)
     return () => clearInterval(timer)
   }, [on])
   return now
-}
-
-/** The answers that matter for one document, in a few words. */
-export function answerSummary(questions: Question[], result: RunResult) {
-  if (result.error) return result.error
-  const parts: string[] = []
-  for (const question of questions) {
-    const outcome = result.outcomes?.[question.id]
-    if (isChoice(question)) {
-      const top = outcome?.top || result.choices?.[question.id]?.choice
-      if (top) parts.push(`${top} ${(result.answers[`${question.id}:${top}`] ?? 0).toFixed(2)}`)
-    } else if (outcome?.excluded || outcome?.review || outcome?.tags?.length) {
-      parts.push(`${question.id} ${(result.answers[question.id] ?? 0).toFixed(2)}`)
-    }
-  }
-  return parts.join(' · ') || 'nothing passed a threshold'
 }
 
 /**
@@ -67,15 +53,17 @@ export const again = (run: Run) => api.run({
 })
 
 /** A run that stopped short with a scope can be carried on from where it stopped. */
-export const continuable = (run: Run) => Boolean(run.scope) && (run.status === 'stopped' || run.status === 'interrupted')
+export const continuable = (run: Pick<Run | RunSummary, 'scope' | 'status'>) => Boolean(run.scope) && (run.status === 'stopped' || run.status === 'interrupted')
 
 /**
  * A run in one card: what it asks, how far it is, and how its documents fell. While it
  * scores, the documents out to Jev and the answers as they land; once it stops, the
  * next step. The Runs ledger shows it for a live run, a run's own page as its header.
  */
-export function LiveRun({ id, embedded, preview, actions, onDismiss, onOutcome }: {
+export function LiveRun({ id, initialRun, embedded, preview, actions, onDismiss, onOutcome }: {
   id: string
+  /** Already-fetched run detail (e.g. from the run page), avoiding a duplicate poll. */
+  initialRun?: Run
   /** On a run's own page: no link to it, no dismiss. */
   embedded?: boolean
   preview?: boolean
@@ -86,16 +74,24 @@ export function LiveRun({ id, embedded, preview, actions, onDismiss, onOutcome }
 }) {
   const client = useQueryClient()
   const navigate = useNavigate()
-  const live = useRunDetail(id, { page: 1, page_size: 1 }, 700)
-  const run = live.data
+  const skipPoll = Boolean(initialRun && initialRun.status !== 'running')
+  const live = useQuery({ ...queries.run(id, { page: 1, page_size: 1 }, 700), enabled: Boolean(id) && !skipPoll })
+  const run = skipPoll ? initialRun : (live.data ?? initialRun)
   const running = !run || run.status === 'running'
   const now = useClock(running)
   const status = run?.status
+  const wasRunning = useRef(false)
   useEffect(() => {
-    if (!status || status === 'running') return
+    if (status === 'running') {
+      wasRunning.current = true
+      return
+    }
+    if (!status || !wasRunning.current) return
+    wasRunning.current = false
     client.invalidateQueries({ queryKey: ['runs'] })
     client.invalidateQueries({ queryKey: ['run', id] })
     client.invalidateQueries({ queryKey: ['corpus'] })
+    client.invalidateQueries({ queryKey: ['counts'] })
   }, [status, id, client])
   const errors = run?.view?.documents.errors || 0
   const failures = useQuery({

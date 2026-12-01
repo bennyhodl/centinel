@@ -31,7 +31,9 @@
 //! [`crate::graph::Linkage`], for the same reason: the ledger changes once a run, and the
 //! Rolodex page asks far more often than that. Derived, and safe to delete.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::path::PathBuf;
+use std::sync::{LazyLock, Mutex};
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -1007,6 +1009,12 @@ pub struct Rolodex {
     pub people: Vec<Person>,
 }
 
+type RolodexStamp = Vec<(String, LedgerStamp, BTreeMap<String, u64>)>;
+type RolodexCacheMap = HashMap<(PathBuf, Option<String>), (RolodexStamp, Rolodex)>;
+
+static ROLODEX_CACHE: LazyLock<Mutex<RolodexCacheMap>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
+
 impl Rolodex {
     /// One source, or every source the store defines.
     pub async fn read(store: &Store, source: Option<&str>) -> anyhow::Result<Self> {
@@ -1015,6 +1023,23 @@ impl Rolodex {
             Some(id) => vec![catalog.require(id).await?],
             None => catalog.list().await?,
         };
+        let mut stamp: RolodexStamp = Vec::with_capacity(selected.len());
+        for src in &selected {
+            let id = SourceId::new(src.id.clone())?;
+            let ledger_stamp = Ledger::new(store, id.clone()).stamp().await?;
+            let log_sizes = store.log_sizes(&id).await?;
+            stamp.push((src.id.clone(), ledger_stamp, log_sizes));
+        }
+        let cache_key = (store.root().to_path_buf(), source.map(str::to_owned));
+        if let Some((_, cached)) = ROLODEX_CACHE
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(&cache_key)
+            .filter(|(s, _)| *s == stamp)
+            .cloned()
+        {
+            return Ok(cached);
+        }
 
         let mut out = Self::default();
         let mut people: BTreeMap<String, Person> = BTreeMap::new();
@@ -1039,6 +1064,11 @@ impl Rolodex {
         out.people = people.into_values().collect();
         out.people
             .sort_by(|a, b| b.pages.cmp(&a.pages).then(a.key.cmp(&b.key)));
+        let mut cache = ROLODEX_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+        if cache.len() > 32 {
+            cache.clear();
+        }
+        cache.insert(cache_key, (stamp, out.clone()));
         Ok(out)
     }
 

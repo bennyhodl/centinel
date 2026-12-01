@@ -37,7 +37,7 @@
 use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock, Mutex};
 use std::time::{Duration, UNIX_EPOCH};
 
 use anyhow::Context as _;
@@ -101,7 +101,7 @@ pub struct StaleDocument {
 /// began under older questions finishes under the newer. The file is read again only when
 /// its fingerprint moves.
 pub(crate) struct Classifications {
-    conn: Connection,
+    conn: crate::index::PooledConn,
     questions_path: PathBuf,
     /// The questions last read, under the fingerprint they were read at.
     cached: RefCell<Option<(String, Arc<Vec<Question>>)>>,
@@ -203,35 +203,130 @@ fn doc_params(doc: &DocumentId) -> (&str, &str, &str) {
 
 const ON_DOCUMENT: &str = "source=?1 AND resource=?2 AND derived_sha=?3";
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct WorkspaceFileId {
+    #[cfg(unix)]
+    dev: u64,
+    #[cfg(unix)]
+    ino: u64,
+    created_nanos: Option<u128>,
+}
+
+/// Workspaces already initialized, migrated, imported, and caught up under a given
+/// `(workspace.db file identity, questions.jsonl fingerprint)`. Avoids re-running 20 DDL
+/// statements, `import_once`, and `catch_up` on every request when nothing moved.
+static READY_WORKSPACES: LazyLock<Mutex<HashMap<PathBuf, (WorkspaceFileId, String)>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
+
+/// Stable identity for an existing file (`(dev, ino, birth time)` on Unix so inode reuse
+/// after delete+recreate cannot collide while writes/checkpoints keep the same identity),
+/// returning `None` if the file does not exist or is empty.
+fn workspace_file_id(path: &Path) -> Option<WorkspaceFileId> {
+    let meta = std::fs::metadata(path).ok()?;
+    if meta.len() == 0 {
+        return None;
+    }
+    let created_nanos = meta
+        .created()
+        .ok()
+        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+        .map(|d| d.as_nanos());
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        Some(WorkspaceFileId {
+            dev: meta.dev(),
+            ino: meta.ino(),
+            created_nanos,
+        })
+    }
+    #[cfg(not(unix))]
+    {
+        Some(WorkspaceFileId { created_nanos })
+    }
+}
+
+fn is_ready_cached(db_path: &Path, questions_path: &Path) -> Option<(WorkspaceFileId, String)> {
+    let id = workspace_file_id(db_path)?;
+    let fp = file_fingerprint(questions_path).ok()?;
+    let guard = READY_WORKSPACES.lock().unwrap_or_else(|e| e.into_inner());
+    match guard.get(db_path) {
+        Some((cached_id, cached_fp)) if *cached_id == id && *cached_fp == fp => Some((id, fp)),
+        _ => None,
+    }
+}
+
+fn mark_ready_cached(db_path: &Path, questions_path: &Path) {
+    if let (Some(id), Ok(fp)) = (workspace_file_id(db_path), file_fingerprint(questions_path)) {
+        let mut guard = READY_WORKSPACES.lock().unwrap_or_else(|e| e.into_inner());
+        if guard.len() > 64 {
+            guard.clear();
+        }
+        guard.insert(db_path.to_path_buf(), (id, fp));
+    }
+}
+
 impl Classifications {
     /// Opens the database, creating it on first use, importing the JSONL ledgers once, and
     /// rematerializing when the questions file is not the one the live state was decided
     /// under.
     pub(crate) fn open(store: &Store) -> anyhow::Result<Self> {
         let path = store.workspace_db_path();
+        let questions_path = store.workspace_questions_path();
+        if is_ready_cached(&path, &questions_path).is_some() {
+            if let Some(conn) = crate::index::PooledConn::checkout(&path, None) {
+                return Ok(Self {
+                    conn,
+                    questions_path,
+                    cached: RefCell::new(None),
+                });
+            }
+            let conn =
+                Connection::open(&path).with_context(|| format!("opening {}", path.display()))?;
+            conn.busy_timeout(BUSY_TIMEOUT)?;
+            crate::index::apply_pragmas(&conn);
+            return Ok(Self {
+                conn: crate::index::PooledConn::poolable(conn, &path, None),
+                questions_path,
+                cached: RefCell::new(None),
+            });
+        }
         std::fs::create_dir_all(store.workspace_dir())?;
         let conn =
             Connection::open(&path).with_context(|| format!("opening {}", path.display()))?;
         conn.busy_timeout(BUSY_TIMEOUT)?;
         conn.execute_batch("PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL;")?;
+        crate::index::apply_pragmas(&conn);
         create_tables(&conn, "")?;
         let this = Self {
-            conn,
-            questions_path: store.workspace_questions_path(),
+            conn: crate::index::PooledConn::poolable(conn, &path, None),
+            questions_path,
             cached: RefCell::new(None),
         };
         this.import_once(store)?;
         this.catch_up()?;
+        mark_ready_cached(&path, &this.questions_path);
         Ok(this)
+    }
+
+    /// Ensures `workspace.db` is initialized and caught up with `questions.jsonl`, using the
+    /// process-wide readiness cache in the fast path.
+    pub(crate) fn ensure_ready(store: &Store) -> anyhow::Result<()> {
+        let path = store.workspace_db_path();
+        let questions_path = store.workspace_questions_path();
+        if is_ready_cached(&path, &questions_path).is_none() {
+            Self::open(store)?;
+        }
+        Ok(())
     }
 
     /// Attaches the database as `ws` to a connection on `centinel.db`, opening it first so
     /// an attach can never create an empty file that skips the import. The connection's
     /// lock wait becomes this file's, since it now waits on both.
     pub(crate) fn attach(conn: &Connection, store: &Store) -> anyhow::Result<()> {
-        Self::open(store)?;
-        conn.busy_timeout(BUSY_TIMEOUT)?;
+        Self::ensure_ready(store)?;
         let path = store.workspace_db_path();
+        conn.busy_timeout(BUSY_TIMEOUT)?;
         conn.execute(
             "ATTACH DATABASE ?1 AS ws",
             [path.to_string_lossy().as_ref()],
@@ -388,8 +483,8 @@ impl Classifications {
             let (_, questions) = self.saved()?;
             let policy = Policy::new(&questions);
             for doc in chunk {
-                prune_unreached(&tx, doc, &policy.chain)?;
-                materialize(&tx, doc, &policy)?;
+                let (stored, verdicts) = prune_unreached(&tx, doc, &policy.chain)?;
+                materialize_with(&tx, doc, &policy, stored, verdicts)?;
             }
             tx.commit()?;
         }
@@ -521,8 +616,8 @@ impl Classifications {
                 ])?;
             }
         }
-        prune_unreached(&tx, &doc, &policy.chain)?;
-        materialize(&tx, &doc, &policy)?;
+        let (stored, verdicts) = prune_unreached(&tx, &doc, &policy.chain)?;
+        materialize_with(&tx, &doc, &policy, stored, verdicts)?;
         tx.commit()?;
         Ok(())
     }
@@ -611,13 +706,120 @@ impl Classifications {
         Ok((runs, total as usize))
     }
 
+    /// Whether a run has any stored results in `run_result`.
+    pub(crate) fn has_results(&self, id: &str) -> anyhow::Result<bool> {
+        Ok(self.conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM run_result WHERE run_id=?1)",
+            [id],
+            |r| r.get(0),
+        )?)
+    }
+
     /// Every result of a run in the order they arrived.
+    #[cfg(test)]
     pub(crate) fn results(&self, id: &str) -> anyhow::Result<Vec<RunResult>> {
         let mut stmt = self
             .conn
             .prepare("SELECT result FROM run_result WHERE run_id=?1 ORDER BY at, rowid")?;
         let rows = stmt.query_map([id], |r| r.get::<_, String>(0))?;
         rows.map(|row| Ok(serde_json::from_str(&row?)?)).collect()
+    }
+
+    /// Newest `limit` results of a run, newest first, via `run_result_by_time`.
+    pub(crate) fn results_recent(&self, id: &str, limit: usize) -> anyhow::Result<Vec<RunResult>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT result FROM run_result WHERE run_id=?1 ORDER BY at DESC, rowid DESC LIMIT ?2",
+        )?;
+        let rows = stmt.query_map(params![id, limit as i64], |r| r.get::<_, String>(0))?;
+        rows.map(|row| Ok(serde_json::from_str(&row?)?)).collect()
+    }
+
+    /// Results of a run appended after `after_rowid`, in arrival order, returning `(rowid, result)`.
+    pub(crate) fn results_since(
+        &self,
+        id: &str,
+        after_rowid: i64,
+    ) -> anyhow::Result<Vec<(i64, RunResult)>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT rowid, result FROM run_result WHERE run_id=?1 AND rowid>?2 ORDER BY rowid",
+        )?;
+        let rows = stmt.query_map(params![id, after_rowid], |r| {
+            Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?))
+        })?;
+        rows.map(|row| {
+            let (rowid, text) = row?;
+            Ok((rowid, serde_json::from_str(&text)?))
+        })
+        .collect()
+    }
+
+    /// Fetches specific `run_result` rows by their SQLite `rowid`, preserving the caller's order.
+    pub(crate) fn results_by_rowids(&self, rowids: &[i64]) -> anyhow::Result<Vec<RunResult>> {
+        if rowids.is_empty() {
+            return Ok(Vec::new());
+        }
+        let holes = std::iter::repeat_n("?", rowids.len())
+            .collect::<Vec<_>>()
+            .join(",");
+        let sql = format!("SELECT rowid, result FROM run_result WHERE rowid IN ({holes})");
+        let mut stmt = self.conn.prepare(&sql)?;
+        let rows = stmt.query_map(rusqlite::params_from_iter(rowids.iter()), |r| {
+            Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?))
+        })?;
+        let mut by_id: HashMap<i64, RunResult> = HashMap::with_capacity(rowids.len());
+        for row in rows {
+            let (rowid, text) = row?;
+            by_id.insert(rowid, serde_json::from_str(&text)?);
+        }
+        Ok(rowids.iter().filter_map(|id| by_id.remove(id)).collect())
+    }
+
+    /// Lightweight count and proposed-tag tally across `review_history`, without parsing `verdicts`.
+    pub(crate) fn review_history_summary(
+        &self,
+    ) -> anyhow::Result<(usize, BTreeMap<String, usize>)> {
+        let mut stmt = self.conn.prepare("SELECT proposed FROM review_history")?;
+        let rows = stmt.query_map([], |r| r.get::<_, String>(0))?;
+        let mut count = 0usize;
+        let mut proposed: BTreeMap<String, usize> = BTreeMap::new();
+        for row in rows {
+            count += 1;
+            let list: Vec<String> = serde_json::from_str(&row?)?;
+            for name in list {
+                *proposed.entry(name).or_insert(0) += 1;
+            }
+        }
+        Ok((count, proposed))
+    }
+
+    /// All stored `answer` rows for reviewed documents in a single JOIN query.
+    pub(crate) fn answers_for_reviewed(
+        &self,
+    ) -> anyhow::Result<HashMap<DocumentId, BTreeMap<String, f64>>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT a.source, a.resource, a.derived_sha, a.key, a.score
+             FROM answer a
+             INNER JOIN review r
+               ON a.source = r.source AND a.resource = r.resource AND a.derived_sha = r.derived_sha",
+        )?;
+        let rows = stmt.query_map([], |r| {
+            Ok((
+                read_document(r)?,
+                r.get::<_, String>(3)?,
+                r.get::<_, f64>(4)?,
+            ))
+        })?;
+        let mut out: HashMap<DocumentId, BTreeMap<String, f64>> = HashMap::new();
+        for row in rows {
+            let (doc, key, score) = row?;
+            out.entry(doc).or_default().insert(key, score);
+        }
+        Ok(out)
+    }
+
+    /// The questions file's current fingerprint, exposed for cache keying.
+    pub(crate) fn questions_fingerprint(&self) -> anyhow::Result<String> {
+        file_fingerprint(&self.questions_path)
     }
 
     /// The run `id` continues, followed back to the run that started the chain: the one
@@ -707,8 +909,8 @@ impl Classifications {
         if let Some(excluded) = usage {
             set_override(&tx, &doc, excluded, "review", &review.at)?;
         }
-        prune_unreached(&tx, &doc, &policy.chain)?;
-        materialize(&tx, &doc, &policy)?;
+        let (stored, verdicts) = prune_unreached(&tx, &doc, &policy.chain)?;
+        materialize_with(&tx, &doc, &policy, stored, verdicts)?;
         let after = is_excluded(&tx, &doc)?;
         let tags = tags_of(&tx, &doc)?;
         tx.commit()?;
@@ -734,6 +936,7 @@ impl Classifications {
     }
 
     /// Every review ever recorded, oldest first.
+    #[cfg(test)]
     pub(crate) fn review_history(&self) -> anyhow::Result<Vec<Review>> {
         let mut stmt = self.conn.prepare(
             "SELECT source,resource,derived_sha,verdicts,proposed,note,reviewer,at FROM review_history ORDER BY id",
@@ -1067,41 +1270,60 @@ fn reached(
 }
 
 /// Deletes the document's answers to every follow-up the chain no longer reaches, as
-/// it stands after the event just written. The one place answer rows are removed, and
-/// the reason a follow-up's answer never revives when a parent moves away and back: the
-/// row is gone, and only an answer recorded after the move counts.
-fn prune_unreached(tx: &Connection, doc: &DocumentId, chain: &Chain<'_>) -> anyhow::Result<()> {
+/// it stands after the event just written. Returns the surviving reached answers and
+/// latest verdicts so [`materialize_with`] does not re-query `answer` and `review`.
+fn prune_unreached(
+    tx: &Connection,
+    doc: &DocumentId,
+    chain: &Chain<'_>,
+) -> anyhow::Result<(BTreeMap<String, f64>, Option<Verdicts>)> {
     let mut stmt =
         tx.prepare_cached(&format!("SELECT key,score FROM answer WHERE {ON_DOCUMENT}"))?;
     let rows = stmt.query_map(doc_params(doc), |r| {
         Ok((r.get::<_, String>(0)?, r.get::<_, f64>(1)?))
     })?;
-    let all: BTreeMap<String, f64> = rows.collect::<Result<_, _>>()?;
+    let mut stored: BTreeMap<String, f64> = rows.collect::<Result<_, _>>()?;
     drop(stmt);
-    let (kept, _) = reached(tx, doc, chain)?;
-    let mut delete = tx.prepare_cached(&format!(
-        "DELETE FROM answer WHERE {ON_DOCUMENT} AND key=?4"
-    ))?;
-    for key in all.keys().filter(|key| !kept.contains_key(*key)) {
-        delete.execute(params![doc.source, doc.resource, doc.derived_sha, key])?;
+    let verdicts: Option<String> = tx
+        .query_row(
+            &format!("SELECT verdicts FROM review WHERE {ON_DOCUMENT}"),
+            doc_params(doc),
+            |r| r.get(0),
+        )
+        .optional()?;
+    let verdicts: Option<Verdicts> = verdicts
+        .map(|text| serde_json::from_str::<Verdicts>(&text))
+        .transpose()?;
+    let all_keys: Vec<String> = stored.keys().cloned().collect();
+    chain.retain_reached(&mut stored, verdicts.as_ref());
+    if stored.len() < all_keys.len() {
+        let mut delete = tx.prepare_cached(&format!(
+            "DELETE FROM answer WHERE {ON_DOCUMENT} AND key=?4"
+        ))?;
+        for key in all_keys.iter().filter(|key| !stored.contains_key(*key)) {
+            delete.execute(params![doc.source, doc.resource, doc.derived_sha, key])?;
+        }
     }
-    Ok(())
+    Ok((stored, verdicts))
 }
 
 /// Rewrites what the current policy says about one document: its scores under every
 /// current question, its tags, whether it is excluded and by whom, and the follow-ups it
 /// still owes. Returns whether its tags or exclusion changed, in which case the document
 /// is queued for its Lance rows to be rewritten.
-///
-/// A person's verdict beats the model's for the question it answers: a `yes` is a tag
-/// marked `human`, a `no` or a different option takes the model's tag away. A person's
-/// usage override beats the policy's exclusion either way; without one, any question
-/// whose outcome excludes does. A choice's own score is the probability that the
-/// document is one of its exclude options under today's actions, so the Corpus can
-/// filter a junk gate like a noul.
 fn materialize(tx: &Connection, doc: &DocumentId, policy: &Policy<'_>) -> anyhow::Result<bool> {
-    let before = (tags_of(tx, doc)?, is_excluded(tx, doc)?);
     let (stored, verdicts) = reached(tx, doc, &policy.chain)?;
+    materialize_with(tx, doc, policy, stored, verdicts)
+}
+
+fn materialize_with(
+    tx: &Connection,
+    doc: &DocumentId,
+    policy: &Policy<'_>,
+    stored: BTreeMap<String, f64>,
+    verdicts: Option<Verdicts>,
+) -> anyhow::Result<bool> {
+    let before = (tags_of(tx, doc)?, is_excluded(tx, doc)?);
     let override_: Option<(bool, String)> = tx
         .query_row(
             &format!("SELECT excluded,reason FROM usage_override WHERE {ON_DOCUMENT}"),
@@ -1192,7 +1414,10 @@ fn materialize(tx: &Connection, doc: &DocumentId, policy: &Policy<'_>) -> anyhow
         }
     }
 
-    let after = (tags_of(tx, doc)?, excluded.is_some());
+    let mut after_tags: Vec<String> = tags.into_iter().map(|(t, _)| t).collect();
+    after_tags.sort();
+    after_tags.dedup();
+    let after = (after_tags, excluded.is_some());
     let changed = before != after;
     if changed {
         tx.execute(
@@ -1466,7 +1691,8 @@ fn import_review(tx: &Connection, review: &Review, chain: &Chain<'_>) -> anyhow:
             review.at
         ],
     )?;
-    prune_unreached(tx, &doc, chain)
+    prune_unreached(tx, &doc, chain)?;
+    Ok(())
 }
 
 #[cfg(test)]

@@ -28,14 +28,10 @@ export const Route = createFileRoute('/_workspace')({
     return { account }
   },
   // What the rail counts is read beside the page's own data, not once the shell has drawn.
-  loader: ({ context: { queryClient, account } }) => {
+  loader: ({ context: { queryClient } }) => {
     void queryClient.prefetchQuery(queries.system())
-    void queryClient.prefetchQuery(queries.corpus({}, 1, 1))
-    void queryClient.prefetchQuery(queries.questions())
-    if (account.role !== 'admin') return
-    void queryClient.prefetchQuery(queries.sources())
-    void queryClient.prefetchQuery(queries.reviewQueue(1))
-    void queryClient.prefetchQuery(queries.runs(1, 10))
+    void queryClient.prefetchQuery(queries.counts())
+    void queryClient.prefetchQuery(queries.sourceHosts())
   },
   pendingComponent: WorkspacePending,
   component: Workspace,
@@ -52,18 +48,8 @@ function Shell({ account }: { account: Account }) {
   const admin = account.role === 'admin'
   const pathname = useLocation({ select: location => location.pathname })
   const system = useQuery(queries.system())
-  const corpus = useQuery(queries.corpus({}, 1, 1))
-  const questions = useQuery(queries.questions())
-  const sources = useQuery({ ...queries.sources(), enabled: admin })
-  const review = useQuery({ ...queries.reviewQueue(1), enabled: admin })
-  // The rail says when a run is going, from any page.
-  const recent = useQuery({
-    ...queries.runs(1, 10),
-    enabled: admin,
-    // Slower while nothing scores, so a run started elsewhere still shows up.
-    refetchInterval: query => query.state.data?.runs.some(run => run.status === 'running') ? 2000 : 15000,
-  })
-  const running = recent.data?.runs.filter(run => run.status === 'running') || []
+  const counts = useQuery(queries.counts()).data
+  const runningCount = counts?.running_runs ?? 0
   useJobEvents(admin)
   const serverVersion = system.data?.version
   const stale = Boolean(serverVersion && serverVersion !== __CENTINEL_VERSION__)
@@ -73,18 +59,18 @@ function Shell({ account }: { account: Account }) {
     <ActivityBar />
     <Frame nav={<>
       <NavGroup label="Archive">
-        <NavItem active={at('/')} label="Search" count={corpus.data && number(corpus.data.total)}>
+        <NavItem active={at('/')} label="Search" count={counts && number(counts.documents)}>
           <Link to="/" search={{}}><Search /><span>Search</span></Link>
         </NavItem>
         <NavItem active={at('/graph')} label="Graph">
-          <Link to="/graph" search={{}}><Waypoints /><span>Graph</span></Link>
+          <Link to="/graph" search={{}} preload={false}><Waypoints /><span>Graph</span></Link>
         </NavItem>
         <NavItem active={pathname.startsWith('/rolodex')} label="Rolodex">
-          <Link to="/rolodex" search={{}}><BookUser /><span>Rolodex</span></Link>
+          <Link to="/rolodex" search={{}} preload={false}><BookUser /><span>Rolodex</span></Link>
         </NavItem>
       </NavGroup>
       {admin && <NavGroup label="Admin">
-        <NavItem active={pathname.startsWith('/sources')} label="Sources" count={sources.data && number(sources.data.sources.length)}>
+        <NavItem active={pathname.startsWith('/sources')} label="Sources" count={counts?.sources != null ? number(counts.sources) : undefined}>
           <Link to="/sources"><Globe /><span>Sources</span></Link>
         </NavItem>
         <NavItem active={at('/schedules')} label="Schedules">
@@ -96,23 +82,23 @@ function Shell({ account }: { account: Account }) {
         <NavItem active={at('/ingest')} label="Ingest URLs">
           <Link to="/ingest"><Download /><span>Ingest URLs</span></Link>
         </NavItem>
-        <NavItem active={at('/classifiers')} label="Classify" count={questions.data && number(questions.data.questions.length)}>
+        <NavItem active={at('/classifiers')} label="Classify" count={counts && number(counts.questions)}>
           <Link to="/classifiers"><FlaskConical /><span>Classify</span></Link>
         </NavItem>
-        <NavItem active={at('/runs')} label="Classifier runs" count={running.length ? <LivePill>{running.length} live</LivePill> : recent.data && number(recent.data.total)}>
+        <NavItem active={at('/runs')} label="Classifier runs" count={runningCount ? <LivePill>{runningCount} live</LivePill> : counts?.runs != null ? number(counts.runs) : undefined}>
           <Link to="/runs" search={{ run: '', page: 1, outcome: '' }}><History /><span>Classifier runs</span></Link>
         </NavItem>
-        <NavItem active={at('/review')} label="Review" count={review.data?.in_review_band ? <span className="font-semibold text-flame-ink">{number(review.data.in_review_band)}</span> : undefined}>
-          <Link to="/review"><Eye /><span>Review</span></Link>
+        <NavItem active={at('/review')} label="Review" count={counts?.review_band ? <span className="font-semibold text-flame-ink">{number(counts.review_band)}</span> : undefined}>
+          <Link to="/review" preload={false}><Eye /><span>Review</span></Link>
         </NavItem>
         <NavItem active={at('/system')} label="Health">
-          <Link to="/system"><Activity /><span>Health</span></Link>
+          <Link to="/system" preload={false}><Activity /><span>Health</span></Link>
         </NavItem>
         <NavItem active={at('/maintenance')} label="Maintenance">
           <Link to="/maintenance" search={{}}><Wrench /><span>Maintenance</span></Link>
         </NavItem>
         <NavItem active={at('/spend')} label="Spend">
-          <Link to="/spend" search={{ metric: 'cost', days: 30 }}><CircleDollarSign /><span>Spend</span></Link>
+          <Link to="/spend" search={{ metric: 'cost', days: 30 }} preload={false}><CircleDollarSign /><span>Spend</span></Link>
         </NavItem>
         <NavItem active={at('/admin')} label="Accounts">
           <Link to="/admin"><Users /><span>Accounts</span></Link>

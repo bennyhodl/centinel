@@ -163,6 +163,30 @@ impl Endpoint {
         }
     }
 
+    /// Cached [`Self::reachable`] check (30 s TTL) for hot paths like hybrid search, avoiding
+    /// a throwaway TCP handshake on every healthy query and preventing a 5 s connect stall on
+    /// every query when the reranker is down.
+    pub async fn reachable_cached(&self) -> Result<(), String> {
+        let key = (self.base_url.clone(), self.model.clone());
+        const TTL: Duration = Duration::from_secs(30);
+        if let Some(verdict) = REACHABLE_CACHE
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(&key)
+            .filter(|(at, _)| at.elapsed() < TTL)
+            .map(|(_, res)| res.clone())
+        {
+            return verdict;
+        }
+        let verdict = self.reachable().await;
+        let mut cache = REACHABLE_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+        if cache.len() >= 32 && !cache.contains_key(&key) {
+            cache.clear();
+        }
+        cache.insert(key, (std::time::Instant::now(), verdict.clone()));
+        verdict
+    }
+
     /// Whether anything is listening, by opening a TCP connection and closing it.
     ///
     /// A connection and nothing more, because the three specs share no cheap read:
@@ -283,16 +307,39 @@ impl std::fmt::Debug for Client {
     }
 }
 
+type ReachableCacheMap =
+    std::collections::HashMap<(String, String), (std::time::Instant, Result<(), String>)>;
+
+static REACHABLE_CACHE: std::sync::LazyLock<std::sync::Mutex<ReachableCacheMap>> =
+    std::sync::LazyLock::new(|| std::sync::Mutex::new(std::collections::HashMap::new()));
+
+static HTTP_CLIENTS: std::sync::LazyLock<
+    std::sync::Mutex<std::collections::HashMap<Duration, reqwest::Client>>,
+> = std::sync::LazyLock::new(|| std::sync::Mutex::new(std::collections::HashMap::new()));
+
 impl Client {
-    /// Reads the key and builds the client. `timeout` bounds one request end to end.
+    /// Reads the key and reuses a pooled keep-alive `reqwest::Client` for `timeout`.
     pub fn new(endpoint: Endpoint, timeout: Duration) -> anyhow::Result<Self> {
         let key = endpoint.key()?;
-        let http = reqwest::Client::builder()
-            .connect_timeout(CONNECT_TIMEOUT)
-            .timeout(timeout)
-            .user_agent(concat!("centinel/", env!("CARGO_PKG_VERSION")))
-            .build()
-            .map_err(|e| anyhow::anyhow!("building the HTTP client: {e}"))?;
+        let http = {
+            let mut pool = HTTP_CLIENTS.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(existing) = pool.get(&timeout) {
+                existing.clone()
+            } else {
+                let built = reqwest::Client::builder()
+                    .connect_timeout(CONNECT_TIMEOUT)
+                    .timeout(timeout)
+                    .pool_max_idle_per_host(16)
+                    .user_agent(concat!("centinel/", env!("CARGO_PKG_VERSION")))
+                    .build()
+                    .map_err(|e| anyhow::anyhow!("building the HTTP client: {e}"))?;
+                if pool.len() >= 16 {
+                    pool.clear();
+                }
+                pool.insert(timeout, built.clone());
+                built
+            }
+        };
         Ok(Self {
             endpoint,
             http,

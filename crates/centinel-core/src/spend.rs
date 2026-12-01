@@ -31,10 +31,12 @@
 //! The money is spent by the time the line is written. Failing the run there would throw
 //! away the answer that was paid for, so a write that fails is logged and the run goes on.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::fs::{self, OpenOptions};
 use std::io::{BufRead, BufReader, Write};
-use std::sync::Mutex;
+use std::path::{Path, PathBuf};
+use std::sync::{LazyLock, Mutex};
+use std::time::UNIX_EPOCH;
 
 use anyhow::Context;
 use jiff::Timestamp;
@@ -355,37 +357,127 @@ pub struct Summary {
     pub buckets: Vec<Bucket>,
 }
 
+type MonthStamp = (u64, u128);
+type SpendMonthCacheMap = HashMap<PathBuf, (MonthStamp, Vec<Bucket>)>;
+
+static SPEND_MONTH_CACHE: LazyLock<Mutex<SpendMonthCacheMap>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
+
+fn month_stamp(path: &Path) -> Option<MonthStamp> {
+    let meta = fs::metadata(path).ok()?;
+    let mtime = meta
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    Some((meta.len(), mtime))
+}
+
+fn fold_spend_into(
+    buckets: &mut BTreeMap<(Timestamp, String, Stage), Bucket>,
+    spend: Spend,
+) -> anyhow::Result<()> {
+    let second = spend.at.as_second();
+    let hour = Timestamp::from_second(second - second.rem_euclid(3600))?;
+    let bucket = buckets
+        .entry((hour, spend.model.clone(), spend.stage))
+        .or_insert_with(|| Bucket {
+            hour,
+            model: spend.model,
+            provider: spend.provider,
+            stage: spend.stage,
+            requests: 0,
+            input_tokens: 0,
+            output_tokens: 0,
+            cost_usd: 0.0,
+            unpriced: 0,
+        });
+    bucket.requests += 1;
+    bucket.input_tokens += spend.input_tokens;
+    bucket.output_tokens += spend.output_tokens;
+    match spend.cost_usd {
+        Some(cost) => bucket.cost_usd += cost,
+        None => bucket.unpriced += 1,
+    }
+    Ok(())
+}
+
+fn stream_month_buckets(path: &Path, since: Option<Timestamp>) -> anyhow::Result<Vec<Bucket>> {
+    let file = fs::File::open(path)?;
+    let mut buckets: BTreeMap<(Timestamp, String, Stage), Bucket> = BTreeMap::new();
+    for (i, line) in BufReader::new(file).lines().enumerate() {
+        let line = line?;
+        if line.trim().is_empty() {
+            continue;
+        }
+        let spend: Spend = serde_json::from_str(&line)
+            .with_context(|| format!("malformed {} line {}", path.display(), i + 1))?;
+        if since.is_none_or(|s| spend.at >= s) {
+            fold_spend_into(&mut buckets, spend)?;
+        }
+    }
+    Ok(buckets.into_values().collect())
+}
+
+fn cached_month_buckets(path: &Path) -> anyhow::Result<Vec<Bucket>> {
+    let stamp = month_stamp(path);
+    if let Some(stamp) = stamp {
+        if let Some(hit) = SPEND_MONTH_CACHE
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(path)
+            .filter(|(s, _)| *s == stamp)
+            .map(|(_, b)| b.clone())
+        {
+            return Ok(hit);
+        }
+        let built = stream_month_buckets(path, None)?;
+        let mut cache = SPEND_MONTH_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+        if cache.len() > 64 {
+            cache.clear();
+        }
+        cache.insert(path.to_path_buf(), (stamp, built.clone()));
+        return Ok(built);
+    }
+    stream_month_buckets(path, None)
+}
+
 /// Every call since `since`, by hour, model and stage.
 pub fn summary(store: &Store, since: Timestamp) -> anyhow::Result<Summary> {
-    let mut buckets: BTreeMap<(Timestamp, String, Stage), Bucket> = BTreeMap::new();
-    for spend in Ledger::new(store).read(since)? {
-        let second = spend.at.as_second();
-        let hour = Timestamp::from_second(second - second.rem_euclid(3600))?;
-        let bucket = buckets
-            .entry((hour, spend.model.clone(), spend.stage))
-            .or_insert_with(|| Bucket {
-                hour,
-                model: spend.model.clone(),
-                provider: spend.provider,
-                stage: spend.stage,
-                requests: 0,
-                input_tokens: 0,
-                output_tokens: 0,
-                cost_usd: 0.0,
-                unpriced: 0,
-            });
-        bucket.requests += 1;
-        bucket.input_tokens += spend.input_tokens;
-        bucket.output_tokens += spend.output_tokens;
-        match spend.cost_usd {
-            Some(cost) => bucket.cost_usd += cost,
-            None => bucket.unpriced += 1,
+    let dir = store.spend_dir();
+    if !dir.exists() {
+        return Ok(Summary {
+            since,
+            read_at: Timestamp::now(),
+            buckets: Vec::new(),
+        });
+    }
+    let first = store.spend_path(since);
+    let mut months: Vec<_> = fs::read_dir(&dir)?
+        .map(|entry| entry.map(|e| e.path()))
+        .collect::<Result<_, _>>()?;
+    months.retain(|p| p.extension().is_some_and(|e| e == "jsonl") && *p >= first);
+    months.sort();
+
+    let aligned_hour = since.as_second().rem_euclid(3600) == 0 && since.subsec_nanosecond() == 0;
+    let mut buckets: Vec<Bucket> = Vec::new();
+    for path in months {
+        if path == first && !aligned_hour {
+            buckets.extend(stream_month_buckets(&path, Some(since))?);
+        } else {
+            let month_buckets = cached_month_buckets(&path)?;
+            if path == first {
+                buckets.extend(month_buckets.into_iter().filter(|b| b.hour >= since));
+            } else {
+                buckets.extend(month_buckets);
+            }
         }
     }
     Ok(Summary {
         since,
         read_at: Timestamp::now(),
-        buckets: buckets.into_values().collect(),
+        buckets,
     })
 }
 

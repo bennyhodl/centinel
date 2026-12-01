@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { assetUrl, pageAt, pages, parseSummary, parts, resolveLink, sourceOf } from './book'
+import { assetUrl, hasSource, loadSource, pageAt, pages, parseSummary, parts, resolveLink } from './book'
 
 describe('the book summary', () => {
   it('keeps the order and groups of SUMMARY.md', () => {
@@ -17,8 +17,11 @@ describe('the book summary', () => {
     expect(unlisted).toEqual([])
   })
 
-  it('has source text for every page it lists, so no sidebar entry opens an empty page', () => {
-    for (const page of pages) expect(sourceOf(page.path), page.path).toBeDefined()
+  it('has source text for every page it lists, so no sidebar entry opens an empty page', async () => {
+    for (const page of pages) {
+      expect(hasSource(page.path), page.path).toBe(true)
+      expect(await loadSource(page.path), page.path).toBeDefined()
+    }
   })
 })
 
@@ -40,11 +43,17 @@ describe('links between pages', () => {
     expect(resolveLink('start/install.md', 'https://github.com/bennyhodl/centinel/issues/7')).toBeNull()
   })
 
-  it('finds every relative link in the book on a page of the book', () => {
-    const broken = pages.flatMap(page => [...sourceOf(page.path)!.matchAll(/(!?)\[[^\]]*\]\(([^)\s]+)\)/g)]
-      .filter(match => !/^[a-z][a-z0-9+.-]*:/i.test(match[2]))
-      .filter(match => match[1] ? assetUrl(page.path, match[2]) === undefined : resolveLink(page.path, match[2]) === null)
-      .map(match => `${page.path} -> ${match[2]}`))
+  it('finds every relative link in the book on a page of the book', async () => {
+    const broken: string[] = []
+    for (const page of pages) {
+      const source = (await loadSource(page.path))!
+      for (const match of source.matchAll(/(!?)\[[^\]]*\]\(([^)\s]+)\)/g)) {
+        if (/^[a-z][a-z0-9+.-]*:/i.test(match[2])) continue
+        if (match[1] ? assetUrl(page.path, match[2]) === undefined : resolveLink(page.path, match[2]) === null) {
+          broken.push(`${page.path} -> ${match[2]}`)
+        }
+      }
+    }
     expect(broken).toEqual([])
   })
 

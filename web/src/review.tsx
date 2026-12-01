@@ -1,5 +1,5 @@
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
-import { useEffect, useMemo, useState, type ReactNode } from 'react'
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { api, type Evaluation, type Question, type QuestionEvaluation, type ReviewCandidate } from './api'
 import { queries } from './queries'
@@ -27,7 +27,12 @@ export function Review() {
   const [cursor, setCursor] = useState(0)
   const [last, setLast] = useState('')
   const candidate = queue.data?.documents[cursor]
+  const nextCandidate = queue.data?.documents[cursor + 1]
   const saved = questions.data?.questions || []
+
+  useEffect(() => {
+    if (nextCandidate) void client.prefetchQuery(queries.read(nextCandidate))
+  }, [client, nextCandidate])
 
   const advance = () => {
     if (queue.data && cursor + 1 < queue.data.documents.length) setCursor(cursor + 1)
@@ -39,6 +44,7 @@ export function Review() {
       setLast(report.usage_changed ? (report.excluded ? 'Excluded from search.' : 'Restored to search.') : report.tags.length ? `Recorded. Tags: ${report.tags.join(', ')}` : 'Recorded.')
       client.invalidateQueries({ queryKey: ['evaluation'] })
       client.invalidateQueries({ queryKey: ['corpus'] })
+      client.invalidateQueries({ queryKey: ['counts'] })
       advance()
     },
   })
@@ -74,22 +80,24 @@ function Card({ candidate, questions, evaluation, busy, error, last, left, onSub
   const set = (id: string, value: boolean | string) => setEdits(current => ({ ...current, [id]: value }))
   const junk = swipe(questions, candidate, answers, false)
 
+  const onKeyRef = useRef<(event: KeyboardEvent) => void>(() => {})
+  onKeyRef.current = (event: KeyboardEvent) => {
+    const target = event.target as HTMLElement | null
+    if (busy || event.metaKey || event.ctrlKey || event.altKey) return
+    if (target?.closest('input, textarea, [role="dialog"]')) return
+    const key = event.key.toLowerCase()
+    const question = questions[active]
+    if (key === 'arrowleft' && junk) { event.preventDefault(); onSubmit(junk) }
+    else if (key === 'arrowright') { const kept = swipe(questions, candidate, answers, true); if (kept) { event.preventDefault(); onSubmit(kept) } }
+    else if (key === 'enter') { event.preventDefault(); onSubmit(answers) }
+    else if (/^[1-9]$/.test(key) && Number(key) <= questions.length) { event.preventDefault(); setActive(Number(key) - 1) }
+    else if ((key === 'y' || key === 'n') && question && !isChoice(question)) { event.preventDefault(); set(question.id, key === 'y') }
+  }
   useEffect(() => {
-    const onKey = (event: KeyboardEvent) => {
-      const target = event.target as HTMLElement | null
-      if (busy || event.metaKey || event.ctrlKey || event.altKey) return
-      if (target?.closest('input, textarea, [role="dialog"]')) return
-      const key = event.key.toLowerCase()
-      const question = questions[active]
-      if (key === 'arrowleft' && junk) { event.preventDefault(); onSubmit(junk) }
-      else if (key === 'arrowright') { const kept = swipe(questions, candidate, answers, true); if (kept) { event.preventDefault(); onSubmit(kept) } }
-      else if (key === 'enter') { event.preventDefault(); onSubmit(answers) }
-      else if (/^[1-9]$/.test(key) && Number(key) <= questions.length) { event.preventDefault(); setActive(Number(key) - 1) }
-      else if ((key === 'y' || key === 'n') && question && !isChoice(question)) { event.preventDefault(); set(question.id, key === 'y') }
-    }
-    window.addEventListener('keydown', onKey)
-    return () => window.removeEventListener('keydown', onKey)
-  })
+    const listener = (event: KeyboardEvent) => onKeyRef.current(event)
+    window.addEventListener('keydown', listener)
+    return () => window.removeEventListener('keydown', listener)
+  }, [])
 
   const facts = [candidate.source, address(candidate.resource), text.data?.kind.toUpperCase(), characters(candidate.chars), shortSha(candidate.blob_sha)]
   return <div className="grid min-h-0 flex-1 items-stretch gap-10 xl:grid-cols-[minmax(0,1fr)_340px]">

@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react'
+import { useDeferredValue, useMemo, useRef, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { createFileRoute, useNavigate } from '@tanstack/react-router'
 import { ArrowLeft, Download, ExternalLink, Play, RotateCcw } from 'lucide-react'
@@ -69,7 +69,7 @@ function Reader() {
           {current === 'Page' && <iframe title="Page as collected" sandbox="" src={originalUrl(read.blob_sha, read.source)} className="h-[78vh] w-full rounded-[10px] border bg-white" />}
           {current === 'Source' && <Source read={read} />}
           {current === 'Table' && <CsvTable read={read} />}
-          {current === 'Text' && <pre className="whitespace-pre-wrap wrap-anywhere rounded-[10px] border p-6 font-sans text-sm leading-7">{read.text}</pre>}
+          {current === 'Text' && <TextBody text={read.text} />}
         </div>
         <aside className="grid w-full shrink-0 gap-6 xl:w-[260px]">
           <div className="grid gap-3">
@@ -89,6 +89,33 @@ function Reader() {
   </>
 }
 
+const TEXT_CHUNK_LINES = 50
+
+/** Extracted document text, chunked with `content-visibility: auto` on large files so multi-MB text never freezes layout. */
+function TextBody({ text }: { text: string }) {
+  const chunks = useMemo(() => {
+    if (text.length < 32_768) return null
+    const lines = text.split('\n')
+    if (lines.length <= 300) return null
+    const out: string[] = []
+    for (let i = 0; i < lines.length; i += TEXT_CHUNK_LINES) {
+      out.push(lines.slice(i, i + TEXT_CHUNK_LINES).join('\n'))
+    }
+    return out
+  }, [text])
+
+  if (!chunks) {
+    return <pre className="whitespace-pre-wrap wrap-anywhere rounded-[10px] border p-6 font-sans text-sm leading-7">{text}</pre>
+  }
+  return <div className="rounded-[10px] border p-6 font-sans text-sm leading-7">
+    {chunks.map((chunk, i) => (
+      <pre key={i} className="m-0 whitespace-pre-wrap wrap-anywhere font-sans" style={{ contentVisibility: 'auto', containIntrinsicSize: 'auto 1400px' }}>
+        {chunk}
+      </pre>
+    ))}
+  </div>
+}
+
 function Fact({ label, children }: { label: string; children: React.ReactNode }) {
   return <div className="grid gap-0.5"><span className="text-xs text-muted-foreground">{label}</span><span className="text-[13px] wrap-anywhere">{children}</span></div>
 }
@@ -105,15 +132,31 @@ function useOriginalText(read: ReadReport) {
   })
 }
 
-/** The HTML as served, line by line. Shown as text; it never runs here. */
+const SOURCE_LINE_HEIGHT = 21
+const SOURCE_OVERSCAN = 20
+
+/** The HTML as served, line by line. Virtualized so large pages stay instant. */
 function Source({ read }: { read: ReadReport }) {
   const source = useOriginalText(read)
+  const scrollerRef = useRef<HTMLDivElement>(null)
+  const [scrollTop, setScrollTop] = useState(0)
+  const [viewportHeight, setViewportHeight] = useState(640)
+  const lines = useMemo(() => (source.data ? source.data.split('\n') : []), [source.data])
   if (source.error) return <ErrorBox error={source.error} />
-  const lines = (source.data || '').split('\n')
+  const start = Math.max(0, Math.floor(scrollTop / SOURCE_LINE_HEIGHT) - SOURCE_OVERSCAN)
+  const visibleCount = Math.ceil(viewportHeight / SOURCE_LINE_HEIGHT) + SOURCE_OVERSCAN * 2
+  const end = Math.min(lines.length, start + visibleCount)
+  const totalHeight = lines.length * SOURCE_LINE_HEIGHT
   return <div className="overflow-hidden rounded-[10px] bg-terminal">
     <div className="flex h-10 items-center px-3.5 font-mono text-xs text-[#B9AE98]">{tail(read.url)} · {number(lines.length)} lines</div>
-    <div className="max-h-[72vh] overflow-auto py-3 font-mono text-[12.5px] leading-[21px]">
-      {source.isPending ? <div className="px-3.5 text-[#B9AE98]">Loading…</div> : lines.map((line, i) => <div key={i} className="flex px-3.5"><span className="w-12 shrink-0 select-none text-[#6B6458]">{i + 1}</span><span className="whitespace-pre text-terminal-ink">{line}</span></div>)}
+    <div ref={scrollerRef} onScroll={event => { const el = event.currentTarget; setScrollTop(el.scrollTop); if (el.clientHeight !== viewportHeight) setViewportHeight(el.clientHeight) }} className="max-h-[72vh] overflow-auto py-3 font-mono text-[12.5px] leading-[21px]">
+      {source.isPending
+        ? <div className="px-3.5 text-[#B9AE98]">Loading…</div>
+        : <div style={{ height: totalHeight, position: 'relative' }}>
+            <div style={{ transform: `translateY(${start * SOURCE_LINE_HEIGHT}px)` }}>
+              {lines.slice(start, end).map((line, offset) => <div key={start + offset} className="flex h-[21px] px-3.5"><span className="w-12 shrink-0 select-none text-[#6B6458]">{start + offset + 1}</span><span className="whitespace-pre text-terminal-ink">{line}</span></div>)}
+            </div>
+          </div>}
     </div>
   </div>
 }
@@ -123,10 +166,13 @@ const csvRowCap = 1000
 function CsvTable({ read }: { read: ReadReport }) {
   const source = useOriginalText(read)
   const [filter, setFilter] = useState('')
+  const deferredFilter = useDeferredValue(filter)
   const rows = useMemo(() => parseCsv(source.data || ''), [source.data])
   const [header, ...body] = rows
-  const needle = filter.trim().toLowerCase()
-  const matching = needle ? body.filter(row => row.some(cell => cell.toLowerCase().includes(needle))) : body
+  const matching = useMemo(() => {
+    const needle = deferredFilter.trim().toLowerCase()
+    return needle ? body.filter(row => row.some(cell => cell.toLowerCase().includes(needle))) : body
+  }, [body, deferredFilter])
   if (source.error) return <ErrorBox error={source.error} />
   return <div className="overflow-hidden rounded-[10px] border">
     <div className="flex h-11 items-center gap-3 border-b px-3.5">

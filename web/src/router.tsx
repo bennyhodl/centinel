@@ -1,6 +1,8 @@
 import { QueryClient } from '@tanstack/react-query'
 import { createRouter } from '@tanstack/react-router'
+import type { Account } from './api'
 import { RouteError, RoutePending } from './feedback'
+import { attachQueryPersistence } from './query-persist'
 import { routeTree } from './routeTree.gen'
 
 // A browser aborts a view transition when another navigation starts or the tab hides,
@@ -40,7 +42,17 @@ function stringifySearch(search: Record<string, unknown>): string {
 }
 
 export function getRouter() {
-  const queryClient = new QueryClient({ defaultOptions: { queries: { staleTime: 30_000, retry: 1 } } })
+  const queryClient = new QueryClient({ defaultOptions: { queries: { staleTime: 30_000, retry: 1, refetchOnWindowFocus: false } } })
+  if (typeof window !== 'undefined') {
+    // Seed the account injected into the HTML shell by the gateway so `_workspace`'s
+    // `beforeLoad` resolves synchronously with zero serial `/api/account` round-trip.
+    const bootstrap = window as Window & { __CENTINEL_ACCOUNT__?: Account | null }
+    if (bootstrap.__CENTINEL_ACCOUNT__ !== undefined) {
+      queryClient.setQueryData(['account'], bootstrap.__CENTINEL_ACCOUNT__)
+      delete bootstrap.__CENTINEL_ACCOUNT__
+    }
+    attachQueryPersistence(queryClient)
+  }
   return createRouter({
     routeTree,
     basepath: '/web',
@@ -50,11 +62,12 @@ export function getRouter() {
     // Hovering or focusing a link runs its page's loader, so the data is usually there
     // by the click. The query cache decides what is fresh, not the router.
     defaultPreload: 'intent',
-    defaultPreloadStaleTime: 0,
-    // A wait under 300 ms shows nothing. Once a skeleton shows, it stays 500 ms, so it
+    defaultPreloadStaleTime: 30_000,
+    defaultPreloadDelay: 150,
+    // A wait under 300 ms shows nothing. Once a skeleton shows, it stays 200 ms, so it
     // never flashes.
     defaultPendingMs: 300,
-    defaultPendingMinMs: 500,
+    defaultPendingMinMs: 200,
     defaultPendingComponent: RoutePending,
     defaultErrorComponent: RouteError,
     // Pages slide the way history moves: forward deeper, back out. Not on first load,

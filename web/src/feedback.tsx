@@ -24,7 +24,7 @@ export function useElapsed(active: boolean) {
     setSeconds(0)
     if (!active) return
     const start = Date.now()
-    const timer = setInterval(() => setSeconds(Math.floor((Date.now() - start) / 1000)), 250)
+    const timer = setInterval(() => setSeconds(Math.floor((Date.now() - start) / 1000)), 1000)
     return () => clearInterval(timer)
   }, [active])
   return active ? seconds : 0

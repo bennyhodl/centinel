@@ -7,11 +7,12 @@ import { api, corpusParams, type CollectionHistoryFilters, type CorpusFilters, t
  * one prefix per kind (`corpus`, `runs`, `run`, …) for invalidation to aim at.
  */
 export const queries = {
-  schedules: () => queryOptions({ queryKey: ['schedules'], queryFn: api.schedules, refetchInterval: query => query.state.data?.running ? 3000 : 30_000 }),
-  /** Who is signed in. Re-read every 15 s while someone is, so a revocation lands within that. */
-  account: () => queryOptions({ queryKey: ['account'], queryFn: api.account, retry: false, refetchInterval: query => query.state.data ? 15_000 : false }),
+  schedules: () => queryOptions({ queryKey: ['schedules'], queryFn: api.schedules, refetchInterval: query => query.state.data?.running ? 3000 : 60_000 }),
+  /** Who is signed in. Re-read every 30 s (and on tab focus) while someone is, so a revocation lands promptly. */
+  account: () => queryOptions({ queryKey: ['account'], queryFn: api.account, retry: false, refetchOnWindowFocus: true, refetchInterval: query => query.state.data ? 30_000 : false }),
   users: () => queryOptions({ queryKey: ['users'], queryFn: api.users, refetchInterval: 15_000 }),
   system: () => queryOptions({ queryKey: ['system'], queryFn: api.system, staleTime: 60_000 }),
+  counts: () => queryOptions({ queryKey: ['counts'], queryFn: api.counts, staleTime: 15_000, refetchInterval: query => (query.state.data?.running_runs ?? 0) > 0 ? 5_000 : 30_000 }),
   systemHealth: () => queryOptions({ queryKey: ['system-health'], queryFn: api.systemHealth, staleTime: 30_000, refetchInterval: 60_000 }),
   ops: () => queryOptions({ queryKey: ['ops'], queryFn: api.ops, staleTime: Infinity }),
   questions: () => queryOptions({ queryKey: ['questions'], queryFn: api.questions }),
@@ -32,7 +33,7 @@ export const queries = {
   collectionHistory: ({ source, schedule, outcome, page }: CollectionHistoryFilters) => queryOptions({
     queryKey: ['collection-history', { source, schedule, outcome, page }], queryFn: () => api.collectionHistory({ source, schedule, outcome, page }),
     // CLI and scheduled collections can change the journal without a browser action.
-    placeholderData: keepPreviousData, refetchInterval: 5000,
+    placeholderData: keepPreviousData, refetchInterval: query => query.state.data?.running ? 5000 : 30_000,
   }),
   collectionAttempt: (id: string) => queryOptions({
     queryKey: ['collection-history', 'attempt', id], queryFn: () => api.collectionAttempt(id), enabled: Boolean(id),
@@ -89,14 +90,14 @@ export const queries = {
   sources: () => queryOptions({
     queryKey: ['sources'],
     queryFn: api.sources,
-    refetchInterval: query => query.state.data?.running ? 3000 : 30_000,
+    refetchInterval: query => query.state.data?.running ? 3000 : 60_000,
   }),
 
   /** One source: its definition, what its log says, its runs. Faster while a run holds the lane. */
   source: (id: string) => queryOptions({
     queryKey: ['source', id],
     queryFn: () => api.source(id),
-    refetchInterval: query => query.state.data?.running ? 3000 : 30_000,
+    refetchInterval: query => query.state.data?.running ? 3000 : 60_000,
   }),
 
   /** A source's off-host links. Reading them can take seconds on a large source, so they are asked once. */

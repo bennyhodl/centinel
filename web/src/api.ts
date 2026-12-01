@@ -237,8 +237,20 @@ export type Run = {
 export type RunSummary = Pick<Run,
   'id' | 'created_at' | 'completed_at' | 'model' | 'evaluation_date' | 'document_count' |
   'status' | 'error' | 'input_tokens' | 'output_tokens' | 'cost_usd' | 'cost_estimated' | 'duration_ms' |
-  'throughput_docs_sec' | 'errors'
->
+  'throughput_docs_sec' | 'errors' | 'scored' | 'scope' | 'continue_from'
+> & {
+  asked?: string
+  outcomes?: OutcomeTotals
+}
+
+export type WorkspaceCounts = {
+  documents: number
+  questions: number
+  sources?: number
+  runs?: number
+  running_runs?: number
+  review_band?: number
+}
 
 export type RunPage = {
   runs: RunSummary[]
@@ -412,7 +424,8 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
   if (delay) await new Promise(done => setTimeout(done, delay))
   let res: Response
   try {
-    res = await fetch(path, { ...init, headers: { 'content-type': 'application/json', ...init?.headers } })
+    const headers = init?.body !== undefined ? { 'content-type': 'application/json', ...init?.headers } : init?.headers
+    res = await fetch(path, headers ? { ...init, headers } : init)
   } catch {
     throw new Error('The Centinel API is unavailable. Start `centinel web`, then reload this page.')
   }
@@ -754,6 +767,17 @@ export const api = {
   users: () => request<{ users: Account[] }>('/api/admin/users').then(value => withArray(value, 'users', '/api/admin/users').users),
   setAccess: (id: string, access: Account['access']) => request<Account>('/api/admin/users', { method: 'POST', body: JSON.stringify({ id, access }) }),
   system: () => request<SystemInfo>('/workspace/system'),
+  counts: () => {
+    if (typeof window !== 'undefined') {
+      const boot = window as Window & { __CENTINEL_COUNTS__?: Promise<WorkspaceCounts | null> }
+      if (boot.__CENTINEL_COUNTS__) {
+        const pending = boot.__CENTINEL_COUNTS__
+        delete boot.__CENTINEL_COUNTS__
+        return pending.then(data => data ?? request<WorkspaceCounts>('/workspace/counts'))
+      }
+    }
+    return request<WorkspaceCounts>('/workspace/counts')
+  },
   systemHealth: () => request<SystemHealth>('/workspace/admin/health'),
   ops: () => request<{ ops: RemoteOp[] }>('/ops').then(value => withArray(value, 'ops', '/ops')),
   corpus: (params: URLSearchParams) => {

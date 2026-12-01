@@ -2,7 +2,7 @@ import Sigma, { DEFAULT_STYLES } from 'sigma'
 import { layerBorder } from '@sigma/node-border'
 import FA2Layout from 'graphology-layout-forceatlas2/worker'
 import forceAtlas2 from 'graphology-layout-forceatlas2'
-import { neighbourhood, positionsOf, toGraphology, type Drawn, type Hover, type Palette, type Shown } from './graph-data'
+import { fillGraphology, neighbourhood, positionsOf, type Drawn, type Hover, type Palette, type Shown } from './graph-data'
 
 /**
  * The renderer over the page's graph, and the layout that settles it. In its own module,
@@ -121,9 +121,7 @@ export function mountGraph(container: HTMLElement, graph: Drawn, palette: Palett
   return {
     show(view) {
       stop()
-      const next = toGraphology(view, palette, positionsOf(graph))
-      graph.clear()
-      graph.import(next.export())
+      fillGraphology(graph, view, palette, positionsOf(graph))
       if (!view.positions) settle()
     },
     focus(id) {

@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { Route } from './routes/_workspace/_admin/history'
+import { getRouteApi } from '@tanstack/react-router'
 import { api, type RunAttempt } from './api'
 import { queries } from './queries'
 import { useJobs, useOpenJob } from './jobs'
@@ -11,9 +11,11 @@ import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Badge } from '@/components/ui/badge'
 
+const route = getRouteApi('/_workspace/_admin/history')
+
 export function CollectionHistory() {
-  const search = Route.useSearch()
-  const navigate = Route.useNavigate()
+  const search = route.useSearch()
+  const navigate = route.useNavigate()
   const { data, error, isPlaceholderData } = useQuery(queries.collectionHistory(search))
   const open = useOpenJob()
   const live = activeJobs(useJobs()).find(job => job.kind === 'run')

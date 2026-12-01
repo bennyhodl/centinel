@@ -72,7 +72,27 @@ export function Classify() {
     }
   }, [loaded, saved.data])
 
-  const available = useQuery(queries.corpus(filters, 1, 1))
+  const [editKey, setEditKey] = useState('')
+  const [dialog, setDialog] = useState<'' | 'test' | 'run'>('')
+  const [sourceKey, setSourceKey] = useState('')
+  const [debouncedFilters, setDebouncedFilters] = useState(filters)
+  const [debouncedModel, setDebouncedModel] = useState(model)
+  useEffect(() => {
+    const timer = setTimeout(() => setDebouncedFilters(filters), 250)
+    return () => clearTimeout(timer)
+  }, [filters])
+  useEffect(() => {
+    const timer = setTimeout(() => setDebouncedModel(model), 250)
+    return () => clearTimeout(timer)
+  }, [model])
+
+  const sourceHosts = useQuery(queries.sourceHosts())
+  const available = useQuery({ ...queries.corpus(debouncedFilters, 1, 1), enabled: dialog === 'run' })
+  const sourceNames = useMemo(() => {
+    const fromAvailable = available.data?.sources
+    if (fromAvailable?.length) return fromAvailable
+    return Object.keys(sourceHosts.data ?? {}).sort()
+  }, [available.data?.sources, sourceHosts.data])
   const wire = questions.map(stripKey)
   const checked = questions.filter(question => !question.skip)
   const dirty = savedQuestions == null || questionSnapshot(wire) !== questionSnapshot(savedQuestions)
@@ -87,6 +107,7 @@ export function Classify() {
     setQuestions(current => withKeys(response.questions, current))
     setSavedQuestions(response.questions)
     client.setQueryData(['questions'], response)
+    client.invalidateQueries({ queryKey: ['counts'] })
   }
   const save = useMutation({ mutationFn: () => api.saveQuestions(wire), onSuccess: applySaved })
 
@@ -94,13 +115,13 @@ export function Classify() {
   const count = scope === 'all' ? total : Math.min(sample, total)
   const recording = output === 'record'
   const prices = useQuery(queries.prices())
-  const rate = priceOf(model, prices.data?.prices ?? [])?.input ?? null
+  const rate = priceOf(debouncedModel, prices.data?.prices ?? [])?.input ?? null
   const reach = (question: Question) => reachOf(question, wire, available.data?.facets?.scores)
   const estimate = total ? estimateRun((available.data?.total_chars || 0) * count / total, count, checked.map(stripKey), rate ?? 0, undefined, reach) : null
   // Priced by the server, over the saved questions among the checked ones; an unsaved
   // question is priced once the tree is saved, which the button does on the way.
   const chosenIds = checked.map(question => question.id).filter(id => savedById.has(id))
-  const plan = useQuery({ ...queries.plan({ source: classifySource || undefined, questions: chosenIds, model }), enabled: chosenIds.length > 0 })
+  const plan = useQuery({ ...queries.plan({ source: classifySource || undefined, questions: chosenIds, model: debouncedModel }), enabled: chosenIds.length > 0 })
   const classifyAll = useMutation({
     mutationFn: async () => {
       let asked = checked.map(stripKey)
@@ -162,9 +183,6 @@ export function Classify() {
       return question
     })
   })
-  const [editKey, setEditKey] = useState('')
-  const [dialog, setDialog] = useState<'' | 'test' | 'run'>('')
-  const [sourceKey, setSourceKey] = useState('')
   const sources = sourcesOf(questions)
   const source = sources.find(question => question.localKey === sourceKey) || sources[0]
   const chain = useMemo(() => source ? chainOf(source, questions) : [], [source, questions])
@@ -214,7 +232,7 @@ export function Classify() {
             <span className="text-[11px] font-semibold uppercase tracking-[0.08em] text-muted-foreground">Run classifiers</span>
             <Select value={classifySource || 'all'} onValueChange={value => setClassifySource(value === 'all' ? '' : value)}>
               <SelectTrigger className="h-8 w-44 text-[13px]"><SelectValue /></SelectTrigger>
-              <SelectContent><SelectItem value="all">All sources</SelectItem>{(available.data?.sources || []).map(source => <SelectItem value={source} key={source}>{source}</SelectItem>)}</SelectContent>
+              <SelectContent><SelectItem value="all">All sources</SelectItem>{sourceNames.map(source => <SelectItem value={source} key={source}>{source}</SelectItem>)}</SelectContent>
             </Select>
             <span className="text-[13px] text-muted-foreground">{everyQuestion ? 'All questions' : plural(checked.length, 'question')}{dirty ? ' · saves the tree first' : ''}</span>
             <span className="text-[13px]">{plan.data ? <>{plural(plan.data.documents, 'document')} · ~{compact(plan.data.estimated_tokens)} tokens{plan.data.estimated_cost_usd != null ? ` · ${money(plan.data.estimated_cost_usd)}` : ''}</> : plan.isLoading ? 'Pricing…' : ''}</span>
@@ -270,7 +288,7 @@ export function Classify() {
         <div className="grid min-w-0 gap-2 text-xs font-medium [&_[data-slot=select-trigger]]:w-full"><span>Documents</span><Segmented label="Run scope" value={scope} onChange={setScope} options={[['sample', 'A sample'], ['all', 'All matching']]} /></div>
           {scope === 'sample' && <label className="grid min-w-0 gap-2 text-xs font-medium [&_[data-slot=select-trigger]]:w-full"><span>How many</span><Input type="number" min="1" value={sample} onChange={event => setSample(Math.max(1, Number(event.target.value) || 1))} /></label>}
           <div className="grid grid-cols-2 gap-3">
-            <label className="grid min-w-0 gap-2 text-xs font-medium [&_[data-slot=select-trigger]]:w-full"><span>Source</span><Select value={filters.source || 'all'} onValueChange={value => setFilters(current => ({ ...current, source: value === 'all' ? '' : value }))}><SelectTrigger><SelectValue /></SelectTrigger><SelectContent><SelectItem value="all">All sources</SelectItem>{(available.data?.sources || []).map(source => <SelectItem value={source} key={source}>{source}</SelectItem>)}</SelectContent></Select></label>
+            <label className="grid min-w-0 gap-2 text-xs font-medium [&_[data-slot=select-trigger]]:w-full"><span>Source</span><Select value={filters.source || 'all'} onValueChange={value => setFilters(current => ({ ...current, source: value === 'all' ? '' : value }))}><SelectTrigger><SelectValue /></SelectTrigger><SelectContent><SelectItem value="all">All sources</SelectItem>{sourceNames.map(source => <SelectItem value={source} key={source}>{source}</SelectItem>)}</SelectContent></Select></label>
             <label className="grid min-w-0 gap-2 text-xs font-medium [&_[data-slot=select-trigger]]:w-full"><span>Usage</span><Select value={filters.usage} onValueChange={usage => setFilters(current => ({ ...current, usage }))}><SelectTrigger><SelectValue /></SelectTrigger><SelectContent>{usageOptions.map(([value, text]) => <SelectItem value={value} key={value}>{text}</SelectItem>)}</SelectContent></Select></label>
           </div>
           <details className="border-t pt-3 open:grid open:gap-3 [&_summary]:cursor-pointer [&_summary]:text-sm [&_summary]:font-medium">
@@ -428,7 +446,12 @@ function useTest(questions: Question[], model: string, date: string) {
 
 function TestPanel({ test, onPicked }: { test: Test; onPicked: () => void }) {
   const [text, setText] = useState('')
-  const found = useQuery(queries.corpus({ address: text.trim() }, 1, 8))
+  const [debouncedText, setDebouncedText] = useState('')
+  useEffect(() => {
+    const timer = setTimeout(() => setDebouncedText(text.trim()), 250)
+    return () => clearTimeout(timer)
+  }, [text])
+  const found = useQuery(queries.corpus({ address: debouncedText }, 1, 8))
   return <div className="grid gap-3">
     <Input value={text} onChange={event => setText(event.target.value)} placeholder="Find a document by address or title" />
     <div className="grid">

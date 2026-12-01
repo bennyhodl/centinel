@@ -17,7 +17,10 @@
 //! be a second vocabulary for the same facts, and the first thing anyone asks of a failed
 //! run is the detail a summary dropped.
 
-use std::path::Path;
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, LazyLock, Mutex};
+use std::time::UNIX_EPOCH;
 
 use jiff::Timestamp;
 use schemars::JsonSchema;
@@ -314,13 +317,26 @@ impl<'a> Journal<'a> {
 
         let mut out = Vec::new();
         for month in months {
+            let stamp = journal_file_stamp(&month);
+            if let Some(stamp) = stamp
+                && let Some(cached) = JOURNAL_MONTH_CACHE
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .get(&month)
+                    .filter(|(s, _)| *s == stamp)
+                    .map(|(_, attempts)| Arc::clone(attempts))
+            {
+                out.extend(cached.iter().cloned());
+                continue;
+            }
             let text = tokio::fs::read_to_string(&month).await?;
+            let mut parsed = Vec::new();
             for (n, line) in text.lines().enumerate() {
                 if line.trim().is_empty() {
                     continue;
                 }
                 match serde_json::from_str::<Attempt>(line) {
-                    Ok(a) => out.push(a),
+                    Ok(a) => parsed.push(a),
                     // One unreadable line must not hide the rest of the history. It is
                     // also not silent: a journal is small enough that a warning here will
                     // be seen, unlike one in a million-line log.
@@ -332,6 +348,16 @@ impl<'a> Journal<'a> {
                     ),
                 }
             }
+            if let Some(stamp) = stamp {
+                let mut cache = JOURNAL_MONTH_CACHE
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner());
+                if cache.len() > 64 {
+                    cache.clear();
+                }
+                cache.insert(month, (stamp, Arc::new(parsed.clone())));
+            }
+            out.extend(parsed);
         }
         out.sort_by(|a, b| b.run_id.cmp(&a.run_id));
         Ok(out)
@@ -345,6 +371,22 @@ impl<'a> Journal<'a> {
             .into_iter()
             .find(|a| a.schedule.as_deref() == Some(schedule)))
     }
+}
+
+type JournalMonthCacheMap = HashMap<PathBuf, ((u64, u128), Arc<Vec<Attempt>>)>;
+
+static JOURNAL_MONTH_CACHE: LazyLock<Mutex<JournalMonthCacheMap>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
+
+fn journal_file_stamp(path: &Path) -> Option<(u64, u128)> {
+    let meta = std::fs::metadata(path).ok()?;
+    let mtime = meta
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    Some((meta.len(), mtime))
 }
 
 // ── the lock ──────────────────────────────────────────────────────────────────

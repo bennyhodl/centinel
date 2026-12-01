@@ -29,6 +29,7 @@ beforeAll(async () => {
     const { pathname } = new URL(request.url)
     if (pathname.startsWith('/workspace/icons/')) return new Response('icon', { headers: { 'content-type': 'image/png', 'cache-control': 'private, max-age=604800' } })
     // The page's assets as the backend holds them: a script, and the brotli copy the build left beside it.
+    if (pathname === '/web') return new Response('<!DOCTYPE html><html><head><title>Centinel</title></head><body>app</body></html>', { headers: { 'content-type': 'text/html; charset=utf-8' } })
     if (pathname === '/web/assets/app.js') return new Response(script, { headers: { 'content-type': 'text/javascript; charset=utf-8', 'cache-control': kept } })
     if (pathname === '/web/assets/app.js.br') return new Response(brotliCompressSync(script), { headers: { 'content-type': 'application/octet-stream', 'cache-control': kept } })
     if (pathname.startsWith('/web/assets/')) return new Response(null, { status: 404 })
@@ -229,15 +230,47 @@ test('a token the server cannot check, because its own keys cannot be read, is a
   }
 })
 
-test('a script goes out as the brotli copy the build made, to a browser that takes brotli', async () => {
+test('a script goes out as the brotli copy the build made, to a browser that takes brotli, and is cached in memory', async () => {
+  // A HEAD request before the first GET must never poison the cache with an empty body.
+  const head = await fetch(`${origin}/web/assets/app.js`, { method: 'HEAD', headers: { 'accept-encoding': 'gzip, deflate, br' } })
+  expect(head.status).toBe(200)
+  const before = forwarded
   const packed = await request('/web/assets/app.js', undefined, undefined, { 'accept-encoding': 'gzip, deflate, br' })
   expect(packed.headers.get('content-encoding')).toBe('br')
   expect(packed.headers.get('content-type')).toBe('text/javascript; charset=utf-8')
   expect(packed.headers.get('cache-control')).toBe(kept)
   expect(await packed.text()).toBe(script)
+  expect(forwarded).toBe(before + 1)
+  // Second hit for the same immutable asset is served from memory without hopping to the backend.
+  const packedAgain = await request('/web/assets/app.js', undefined, undefined, { 'accept-encoding': 'gzip, deflate, br' })
+  expect(packedAgain.headers.get('content-encoding')).toBe('br')
+  expect(await packedAgain.text()).toBe(script)
+  expect(forwarded).toBe(before + 1)
   const plain = await request('/web/assets/app.js', undefined, undefined, { 'accept-encoding': 'identity' })
   expect(plain.headers.get('content-encoding')).toBeNull()
   expect(await plain.text()).toBe(script)
   // An asset the build left no copy of, a font or an image, is sent as it is.
   expect((await request('/web/assets/missing.css', undefined, undefined, { 'accept-encoding': 'br' })).status).toBe(404)
+})
+
+test('unauthenticated workspace page navigations redirect immediately to /web/login', async () => {
+  const rootNav = await request('/web')
+  expect(rootNav.status).toBe(302)
+  expect(rootNav.headers.get('location')).toBe('/web/login')
+  const runsNav = await request('/web/runs')
+  expect(runsNav.status).toBe(302)
+  expect(runsNav.headers.get('location')).toBe('/web/login')
+  const loginNav = await request('/web/login')
+  expect(loginNav.status).toBe(200)
+  // Authenticated workspace navigation injects account & counts preload into the HTML shell.
+  const signIn = await request('/api/auth/sign-in/email', { email: 'operator@example.com', password: 'twelve-or-more-characters' })
+  expect(signIn.status).toBe(200)
+  const adminCookie = signIn.headers.getSetCookie().map(c => c.split(';')[0]).join('; ')
+  const authedShell = await request('/web', undefined, adminCookie, { 'accept-encoding': 'identity' })
+  expect(authedShell.status).toBe(200)
+  expect(authedShell.headers.get('cache-control')).toBe('private, no-store')
+  const html = await authedShell.text()
+  expect(html).toContain('window.__CENTINEL_ACCOUNT__=')
+  expect(html).toContain('window.__CENTINEL_COUNTS__=')
+  expect(html).toContain('operator@example.com')
 })
