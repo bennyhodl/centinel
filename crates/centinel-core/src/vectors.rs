@@ -164,6 +164,7 @@ use lancedb::{DistanceType, Table};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+use crate::chunk::HashSlice;
 use crate::config::{VectorIndexKind, VectorsConfig};
 use crate::index::Filter;
 use crate::inference::Endpoint;
@@ -872,17 +873,38 @@ impl VectorTable {
     /// Every stored key, handed to `visit` one at a time and never held whole.
     ///
     /// One column, so the scan reads keys and never touches the vectors beside them. On
-    /// a full corpus the keys are a hundred megabytes and the vectors are gigabytes, and
-    /// `embed` asks this at the start of every run. Returns how many there were.
-    pub async fn keys(&self, mut visit: impl FnMut(&str)) -> anyhow::Result<usize> {
+    /// a full corpus the keys are a hundred megabytes and the vectors are gigabytes.
+    /// Returns how many there were.
+    pub async fn keys(&self, visit: impl FnMut(&str)) -> anyhow::Result<usize> {
+        self.scan_keys(None, visit).await
+    }
+
+    /// [`Self::keys`] for the rows whose chunk lies in `slice` — which `embed` asks of
+    /// each slice in turn, served by the hash index once `maintain` has built it.
+    pub async fn keys_in(
+        &self,
+        slice: HashSlice,
+        visit: impl FnMut(&str),
+    ) -> anyhow::Result<usize> {
+        self.scan_keys(Some(slice.predicate(HASH_COLUMN)), visit)
+            .await
+    }
+
+    async fn scan_keys(
+        &self,
+        filter: Option<String>,
+        mut visit: impl FnMut(&str),
+    ) -> anyhow::Result<usize> {
         // No `limit`, which on a plain scan means every row. Lance only applies its
         // default top-k to vector and full-text queries.
-        let mut stream = self
+        let mut query = self
             .table
             .query()
-            .select(Select::Columns(vec![KEY_COLUMN.to_string()]))
-            .execute()
-            .await?;
+            .select(Select::Columns(vec![KEY_COLUMN.to_string()]));
+        if let Some(filter) = filter {
+            query = query.only_if(filter);
+        }
+        let mut stream = query.execute().await?;
 
         let mut count = 0;
         while let Some(batch) = stream.try_next().await? {
