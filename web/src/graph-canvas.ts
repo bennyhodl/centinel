@@ -49,14 +49,16 @@ export function mountGraph(container: HTMLElement, graph: Drawn, palette: Palett
         {
           borderColor: { attribute: 'borderColor' },
           labelColor: palette.ink,
-          // The hover card is the page's; sigma draws only the label of the node it is about.
-          labelVisibility: (node, state) => state.isHovered || state.isCurrent || node.forceLabel ? 'visible' : 'auto',
+          // A label is drawn where there is room for it, the larger nodes first, and more as
+          // the reader zooms in. The node the pointer is on always has its own.
+          labelVisibility: { whenState: ['isHovered', 'isCurrent'], then: 'visible', else: 'auto' },
           backdropVisibility: { whenState: ['isHovered', 'isCurrent'], then: 'visible', else: 'hidden' },
           backdropColor: palette.paper,
         },
         // Under the pointer, a node and its neighbours keep their colour and the rest fade.
         { when: (_node, state, graphState) => graphState.hasLit && !state.isLit, then: { color: palette.track, borderColor: palette.track, labelVisibility: 'hidden' } },
-        { whenState: 'isLit', then: { depth: 'topNodes' } },
+        // What the pointer lights is named, however crowded.
+        { whenState: 'isLit', then: { depth: 'topNodes', labelVisibility: 'visible' } },
       ],
       edges: [
         DEFAULT_STYLES.edges,
@@ -69,7 +71,9 @@ export function mountGraph(container: HTMLElement, graph: Drawn, palette: Palett
       // Sizes are in pixels, as they were before sigma 4 made graph units the default.
       itemSizesReference: 'screen',
       labelRenderedSizeThreshold: 7,
-      labelDensity: 0.4,
+      // Sparse enough that two labels do not print over each other; zooming in makes room for more.
+      labelDensity: 0.18,
+      labelGridCellSize: 130,
       minCameraRatio: 0.03,
       maxCameraRatio: 4,
     },

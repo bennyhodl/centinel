@@ -49,7 +49,9 @@ describe('standing', () => {
     expect(standing(source({ liveness: { blocked: 40 } }))).toEqual({ mark: 'blocked', words: 'Blocked on 40 addresses' })
     expect(standing(source({ last_run: run('interrupted'), liveness: { live: 240 } }))).toEqual({ mark: 'waiting', words: 'Interrupted at 240 of 1,005' })
     expect(standing(source({ last_run: run('interrupted'), resources: 0, liveness: {} }))).toEqual({ mark: 'waiting', words: 'Interrupted before the first page' })
-    expect(standing(source({ last_run: run('partial') })).mark).toBe('waiting')
+    // A run that fell short somewhere covered this source too. Only what this source itself lacks counts against it.
+    expect(standing(source({ last_run: run('partial') }))).toEqual({ mark: 'done', words: 'Up to date' })
+    expect(standing(source({ last_run: run('partial'), resources: 2000 }))).toEqual({ mark: 'waiting', words: '995 addresses not collected yet' })
     expect(standing(source({ resources: 0, liveness: {} }))).toEqual({ mark: 'waiting', words: 'Never collected' })
     expect(standing(source({ resources: 2000 }))).toEqual({ mark: 'waiting', words: '995 addresses not collected yet' })
   })

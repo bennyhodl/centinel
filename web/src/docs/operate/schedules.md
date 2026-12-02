@@ -106,6 +106,13 @@ centinel history --run 8f3c         # one run, by id or unambiguous prefix — t
 
 `history` covers **manual runs too**, not only scheduled ones. It is a record of attempts.
 
+In the workspace, **History** is the same record. Opening a collection says in a sentence
+what it changed and which stage failed, then what each stage did and how long it took:
+discover, collect, read, index, embed, with the ones the run left out marked so. A stage
+that failed says why on its own line, in the other side's own words. A run over
+several sources adds a line for each source it fetched from. The copy button at the top
+puts the whole report on the clipboard as JSON.
+
 While a run is going — scheduled, started from the page, or typed in a terminal — the
 workspace shows it at the foot of the sidebar and in a band at the top of the Sources
 page, with what it is doing and how far along it is; clicking it opens the run's own page, with a live log and a

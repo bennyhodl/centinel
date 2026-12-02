@@ -290,7 +290,7 @@ function ResultRow({ doc, questions }: { doc?: Document; questions: Question[] }
       <b className="text-sm leading-5 font-medium"><Skeleton mask="City Council Regular Session — Minutes" /></b>
       <span className="truncate text-xs"><Skeleton mask="tampa.gov · https://www.tampa.gov/agendas/2025/res.pdf · 14.2k chars" /></span>
     </span>
-    <span className="hidden w-56 justify-end gap-1.5 pt-0.5 md:flex"><Skeleton className="h-5 w-20" /><Skeleton className="h-5 w-24" /></span>
+    <span className="hidden w-56 justify-end gap-1.5 pt-0.5 md:flex"><Skeleton className="h-5 w-20 rounded-full" /><Skeleton className="h-5 w-24 rounded-full" /></span>
   </div>
   const badges = classificationBadges(doc.classifications, questions).slice(0, 3)
   const armTransition = () => { if (titleRef.current) titleRef.current.style.viewTransitionName = documentTransitionName(doc) }
@@ -325,10 +325,21 @@ function Histogram({ bins, from, to, active }: { bins: number[]; from: number; t
   </span>
 }
 
-/** Search before its data arrives: the results page with every row masked. */
+/**
+ * Search before its data arrives, in the shape the address opens: the question and its
+ * box when nothing has been asked, else the box and a page of results with every row masked.
+ */
 function SearchSkeleton() {
+  const search = Route.useSearch()
+  if (!asking(search)) return <div aria-busy className="flex min-h-[calc(var(--panel-h)-var(--page-y)*2)] flex-col items-center">
+    <div className="flex w-full flex-1 flex-col items-center justify-center gap-6 pb-[8vh]">
+      <h1 className="text-center font-serif text-[34px] leading-10 tracking-[-0.01em] sm:text-[48px] sm:leading-[52px]">What should we look for?</h1>
+      <div className="h-[110px] w-full max-w-[720px] rounded-[20px] border border-input bg-background shadow-[0_1px_2px_rgba(26,23,18,0.04),0_10px_30px_rgba(26,23,18,0.06)]" />
+      <p className="flex h-6 items-center text-[13px]"><Skeleton mask="271,601 documents from 66 sources" /></p>
+    </div>
+  </div>
   return <div aria-busy>
-    <Skeleton className="ml-8 h-11 rounded-full" />
+    <div className="flex h-11 items-center gap-2 rounded-full bg-muted pr-2 pl-4 sm:ml-8"><Search className="size-4 shrink-0 text-muted-foreground" /><span className="text-[15px]">{search.text}</span></div>
     <section className="mt-14 grid sm:pl-8">
       {Array.from({ length: 8 }, (_, i) => <ResultRow key={i} questions={[]} />)}
     </section>

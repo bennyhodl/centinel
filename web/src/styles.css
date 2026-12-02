@@ -262,6 +262,31 @@
   [data-slot=button][data-size^=icon]::after { content: ''; position: absolute; inset: -4px; }
 }
 
+/*
+ * A slot that is waiting: a faint wash of ink, so it sits on the panel, the rail and the
+ * dark theme alike. One band of light crosses the window and every slot shares it, so a
+ * page of them reads as one thing arriving rather than a dozen pulsing on their own.
+ */
+.skeleton {
+  background-color: color-mix(in oklab, var(--foreground) 7%, transparent);
+  background-image: linear-gradient(100deg, transparent 45%, color-mix(in oklab, var(--background) 50%, transparent) 50%, transparent 55%);
+  background-size: 200vw 100%;
+  background-repeat: no-repeat;
+  background-attachment: fixed;
+  animation: skeleton-sweep 1.9s linear infinite;
+}
+@keyframes skeleton-sweep {
+  from { background-position: -150vw 0; }
+  to { background-position: 50vw 0; }
+}
+/*
+ * While the account is read the whole page is a stand-in, and most of the time that is
+ * over in a blink. Its bars hold back for a moment, so a quick start goes from the bare
+ * frame to the page with no skeleton flashing between; a slow one still gets them.
+ */
+[data-waiting] .skeleton { animation: skeleton-sweep 1.9s linear infinite, skeleton-appear var(--skeleton-fade, 180ms) ease-out var(--skeleton-wait, 320ms) both; }
+@keyframes skeleton-appear { from { opacity: 0; } }
+
 /* The activity line creeps toward the end and holds, so a long wait still reads as work. */
 @keyframes activity-creep {
   from { width: 0; }
@@ -309,7 +334,8 @@ html:active-view-transition-type(back)::view-transition-new(page) { animation-na
   ::view-transition-old(page),
   ::view-transition-new(page),
   ::view-transition-group(*) { animation: none; }
-  .animate-activity-glint, .animate-flicker { animation: none; }
+  .animate-activity-glint, .animate-flicker, .skeleton { animation: none; }
+  [data-waiting] .skeleton { animation: skeleton-appear 1ms linear var(--skeleton-wait, 320ms) both; }
 }
 
 /* Documentation: the Markdown chapters, rendered by docs/Docs.tsx. The prose is a document's

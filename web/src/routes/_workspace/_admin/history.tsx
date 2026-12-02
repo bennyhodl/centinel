@@ -1,5 +1,5 @@
 import { createFileRoute, stripSearchParams } from '@tanstack/react-router'
-import { CollectionHistory } from '../../../history'
+import { CollectionHistory, HistorySkeleton } from '../../../history'
 import { queries } from '../../../queries'
 
 export const Route = createFileRoute('/_workspace/_admin/history')({
@@ -11,5 +11,6 @@ export const Route = createFileRoute('/_workspace/_admin/history')({
   search: { middlewares: [stripSearchParams({ source: '', schedule: '', outcome: '', page: 1, run: '' })] },
   loaderDeps: ({ search }) => search,
   loader: ({ context: { queryClient }, deps }) => queryClient.ensureQueryData(queries.collectionHistory(deps)),
+  pendingComponent: HistorySkeleton,
   component: CollectionHistory,
 })

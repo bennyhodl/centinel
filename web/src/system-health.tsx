@@ -7,7 +7,11 @@ import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip
 import { queries } from './queries'
 import { bytes, clock, number, plural, sourcesPhrase, when } from './format'
 import type { SystemHealth } from './api'
-import { ErrorBox, Hint, IconButton, PageHeader, SectionHead } from './ui'
+import { ErrorBox, Hint, IconButton, PageHeader, SectionHead, When } from './ui'
+import { Skeleton } from '@/components/ui/skeleton'
+
+/** What the page is for, said behind the mark beside its title. */
+const HINT = 'Whether this host can collect, read and search: its binaries, its model servers, its storage and what is collecting. Checked again every minute, without making a model call.'
 
 export function SystemHealthPage() {
   const query = useQuery(queries.systemHealth())
@@ -15,7 +19,7 @@ export function SystemHealthPage() {
   const doctor = health?.doctor
 
   return <>
-    <PageHeader title="Health" detail={health ? `Checked ${clock(health.checked_at)}` : undefined} hint="Whether this host can collect, read and search: its binaries, its model servers, its storage and what is collecting. Checked again every minute, without making a model call.">
+    <PageHeader title="Health" detail={health ? <>Checked <When at={health.checked_at} /></> : undefined} hint={HINT}>
       <div className="flex gap-2">
         <Tooltip><TooltipTrigger asChild><Button asChild variant="outline" size="icon" aria-label="Vector maintenance"><Link to="/maintenance" search={{}}><Wrench /></Link></Button></TooltipTrigger><TooltipContent>Vector maintenance</TooltipContent></Tooltip>
         <IconButton label={query.isFetching ? 'Checking' : 'Check again'} variant="outline" disabled={query.isFetching} onClick={() => void query.refetch()}><RefreshCw className={query.isFetching ? 'animate-spin motion-reduce:animate-none' : ''} /></IconButton>
@@ -105,6 +109,31 @@ const MEMORY_ORIGIN: Record<NonNullable<SystemHealth['doctor']['memory']>['origi
 const memoryBytes = (n: number) => n >= 1024 ** 3 ? `${(n / 1024 ** 3).toFixed(1)} GiB` : bytes(n)
 
 /** One answer about the host: what it is about, the answer, and a dot for whether that is good. */
+/** Health before the diagnostics arrive: the six answers and the lines under them, masked. */
+export function HealthSkeleton() {
+  return <div aria-busy>
+    <PageHeader title="Health" detail=" " hint={HINT}>
+      <div className="flex gap-2"><Button variant="outline" size="icon" disabled><Wrench /></Button><Button variant="outline" size="icon" disabled><RefreshCw /></Button></div>
+    </PageHeader>
+    <div className="grid grid-cols-1 gap-9">
+      <div className="grid grid-cols-2 gap-2 md:grid-cols-3">
+        {['Host', 'Binaries', 'Model servers', 'Storage', 'Collection', 'Scheduler'].map(label => <div key={label} className="grid gap-1 rounded-xl bg-muted/60 px-4 py-3.5">
+          <span className="text-xs text-muted-foreground">{label}</span>
+          <span className="text-sm font-medium"><Skeleton mask="Needs attention" /></span>
+        </div>)}
+      </div>
+      {['Binaries', 'Model servers'].map(title => <section key={title}>
+        <SectionHead>{title}</SectionHead>
+        {Array.from({ length: 4 }, (_, i) => <div key={i} className="grid grid-cols-[minmax(0,1fr)] items-start gap-x-4 py-2 text-[13px] sm:grid-cols-[168px_minmax(0,1fr)_minmax(0,220px)]">
+          <span className="flex h-5 items-center"><Skeleton mask="pdftotext" /></span>
+          <span className="max-sm:hidden"><Skeleton mask="decodes audio to 16 kHz WAV for the transcription server" /></span>
+          <span className="text-xs max-sm:hidden sm:text-right"><Skeleton mask="version 26.01.0" /></span>
+        </div>)}
+      </section>)}
+    </div>
+  </div>
+}
+
 function Vital({ label, value, ready, warn, busy }: { label: string; value: string; ready?: boolean; /** Not ready is a caution, not a fault. */ warn?: boolean; busy?: boolean }) {
   const dot = busy ? 'bg-flame' : ready === undefined ? 'bg-stone' : ready ? 'bg-moss' : warn ? 'bg-flame' : 'bg-destructive'
   return <div className="grid gap-1 rounded-xl bg-muted/60 px-4 py-3.5">

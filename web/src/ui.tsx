@@ -1,9 +1,8 @@
 import React from 'react'
 import { Link } from '@tanstack/react-router'
-import { ChevronLeft, ChevronRight, CircleHelp } from 'lucide-react'
+import { Check, ChevronLeft, ChevronRight, CircleAlert, CircleHelp, Copy } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Badge } from '@/components/ui/badge'
-import { Alert, AlertDescription } from '@/components/ui/alert'
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
 import type { Account, DocumentIdentity } from './api'
@@ -141,8 +140,30 @@ export function Pager({ page, pages, onPage }: { page: number; pages: number; on
   </div>
 }
 
-export function ErrorBox({ error }: { error: Error }) { return <Alert variant="destructive" className="my-3"><AlertDescription>{error.message}</AlertDescription></Alert> }
-export function Empty({ children }: { children: React.ReactNode }) { return <div className="grid place-items-center gap-3 p-12 text-center text-sm text-muted-foreground [&_svg]:size-6"><CircleHelp /><p>{children}</p></div> }
+/**
+ * Text that copies itself when pressed: an error to hand to an agent or paste into a
+ * search. `text` is what lands on the clipboard, which may be more than is shown. A mark
+ * at its end says it can be copied, and turns to a tick once it has been.
+ */
+export function Copyable({ text, children, className = '' }: { text: string; children: React.ReactNode; className?: string }) {
+  const [copied, setCopied] = React.useState(false)
+  const copy = () => void navigator.clipboard.writeText(text).then(() => { setCopied(true); setTimeout(() => setCopied(false), 1600) })
+  return <button type="button" onClick={copy} title={copied ? 'Copied' : 'Click to copy'} aria-label={copied ? 'Copied' : 'Copy this text'}
+    className={`group/copy relative z-10 -mx-2 flex min-w-0 cursor-copy items-start gap-2 rounded-md px-2 py-1 text-left outline-none transition-colors duration-(--motion-micro) hover:bg-hover focus-visible:bg-hover ${className}`}>
+    <span className="grid min-w-0 flex-1 gap-0.5">{children}</span>
+    <span className={`mt-0.5 shrink-0 text-muted-foreground transition-opacity duration-(--motion-micro) [&_svg]:size-3.5 ${copied ? 'text-moss' : 'opacity-0 group-hover/copy:opacity-100 group-focus-visible/copy:opacity-100 max-md:opacity-60'}`}>{copied ? <Check /> : <Copy />}</span>
+  </button>
+}
+
+/** What went wrong, in the server's own words: a mark and the sentence, with no box around them. Pressing it copies it. */
+export function ErrorBox({ error }: { error: Error }) {
+  return <div role="alert" className="my-2 flex items-start gap-2 text-[13px] leading-5 text-destructive">
+    <CircleAlert className="mt-1.5 size-4 shrink-0" aria-hidden />
+    <Copyable text={error.message} className="mx-0"><span className="wrap-anywhere">{error.message}</span></Copyable>
+  </div>
+}
+/** A list with nothing in it: one quiet sentence that says why, and what would put something there. */
+export function Empty({ children }: { children: React.ReactNode }) { return <p className="mx-auto max-w-sm px-6 py-16 text-center text-sm leading-6 text-balance text-muted-foreground">{children}</p> }
 
 export function DocumentLink({ doc, children, className }: { doc: DocumentIdentity; children: React.ReactNode; className?: string }) {
   return <Link className={className} to="/document/$sha" params={{ sha: doc.derived_sha }} search={{ source: doc.source, resource: doc.resource }} onClick={event => event.stopPropagation()}>{children}</Link>

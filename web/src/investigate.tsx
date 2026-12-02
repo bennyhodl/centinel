@@ -10,7 +10,7 @@ import { useJobs } from './jobs'
 import { bytes, moment, plural } from './format'
 import { agentReport, frontPage, glanceOf, hostOf, pathOf, summaryOf, timelineOf, typeOf, verdictOf, type Decisions, type Entry, type Verdict } from './investigate-logic'
 import { queries } from './queries'
-import { BackToSources, ErrorBox, SectionHead, Spinner } from './ui'
+import { BackToSources, ErrorBox, PageHeader, SectionHead, Spinner } from './ui'
 import { Button } from '@/components/ui/button'
 import { Dialog, DialogBody, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { Field, FieldDescription, FieldLabel } from '@/components/ui/field'
@@ -70,14 +70,16 @@ export function InvestigatePage({ id }: { id: string }) {
     <Result report={report.data} id={id} onAdd={setAdding} />
     {adding && <AddSource initial={adding} onClose={() => setAdding(null)} />}
   </>
-  // Until the report is filed the page is its own skeleton, so the layout is the one the
-  // report lands in. A failed job or an unreadable report replaces the spinner, not the page.
+  // A failed job or a report that cannot be read is the whole page: a skeleton beside the
+  // error would read as something still on its way.
   const failed = job?.outcome === 'failed' && job.error ? new Error(job.error) : report.error
-  return <InvestigateSkeleton address={job?.label} status={failed ? <ErrorBox error={failed} /> : <Working message={finished ? 'Reading the report' : job?.message || job?.step || 'Investigating'} />} />
+  if (failed) return <><BackToSources /><PageHeader title={job?.label ?? 'Investigation'} /><ErrorBox error={failed} /></>
+  // Until the report is filed the page is its own skeleton, so the layout is the one the report lands in.
+  return <InvestigateSkeleton address={job?.label} status={<Working message={finished ? 'Reading the report' : job?.message || job?.step || 'Investigating'} />} />
 }
 
 function Working({ message }: { message: string }) {
-  return <div className="mb-6 flex items-center gap-3 rounded-lg border px-4 py-3 text-sm"><Spinner /><span className="flex-1">{message}…</span></div>
+  return <div className="mb-6 flex items-center gap-3 rounded-lg bg-muted/60 px-4 py-3 text-sm"><Spinner /><span className="flex-1">{message}…</span></div>
 }
 
 /** The title and the line under it. The host is the title, in the face every page title wears. */
