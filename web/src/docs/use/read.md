@@ -23,7 +23,8 @@ The tabs depend on what the document is:
 | Anything else | **Text** | The extracted text. Download the original to open it elsewhere. |
 
 **Text** is what was chunked, indexed and embedded, so it is the text a search matched
-against. If it is a navigation menu, you are looking at a page whose content lives somewhere
+against. It is shown as it was extracted, with nothing removed: a heading is set as a
+heading and keeps its `#` marks, dimmed. If it is a navigation menu, you are looking at a page whose content lives somewhere
 the reader did not reach. See [Reading a document](../internals/extract.md) for why, and what
 the tool does about it.
 

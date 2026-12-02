@@ -124,11 +124,33 @@ const railLeftOpen = () => !document.cookie.split('; ').includes('sidebar_state=
  * A route asks for the last two with `staticData.layout`. `--panel-h` is the panel's
  * height and `--page-y` its vertical padding, for a page that must fit one screen.
  */
+/**
+ * `/` puts the caret in the page's first field: the search box on Search, the find box on
+ * Sources, the name box on Rolodex. Typing a slash into a field, or with a dialog open,
+ * is left alone.
+ */
+function useSlashToFind() {
+  useEffect(() => {
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key !== '/' || event.metaKey || event.ctrlKey || event.altKey) return
+      const at = event.target as HTMLElement | null
+      if (at?.closest('input, textarea, select, [contenteditable], [role=dialog]')) return
+      const field = document.querySelector<HTMLElement>('main input:not([type=checkbox]):not([type=range]):not([disabled]), main textarea:not([disabled])')
+      if (!field) return
+      event.preventDefault()
+      field.focus()
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [])
+}
+
 function Frame({ nav, footer, children }: { nav?: ReactNode; footer: ReactNode; children: ReactNode }) {
   const layout = useMatches({ select: matches => matches.map(match => match.staticData.layout).filter(Boolean).at(-1) })
   // The first paint is drawn at build time, with the rail open. What this browser chose lands before it shows.
   const [open, setOpen] = useState(true)
   useLayoutEffect(() => setOpen(railLeftOpen()), [])
+  useSlashToFind()
   return <SidebarProvider open={open} onOpenChange={setOpen} className="bg-ground" style={{ '--sidebar-width': '14.5rem' } as CSSProperties}>
     <Sidebar variant="inset" collapsible="icon">
       <SidebarHeader className="px-2 pt-3 pb-1">

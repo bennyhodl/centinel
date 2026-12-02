@@ -5,16 +5,21 @@ import type { Question, ResultOutcome, Run, RunDetailQuery, RunResult } from './
 import { compact, number, seconds, tail } from './format'
 import { SourceIcon } from './host-icon'
 import { decisionOf, isChoice, optionScores, policyShort, sortKeys, tagsOf } from './policy'
-import { DecisionBadge, DocumentLink, Empty, IconButton, Pager, ScoreBar } from './ui'
+import { segments } from './live'
+import { DecisionBadge, DocumentLink, Empty, IconButton, Pager, ScoreBar, SEGMENT } from './ui'
 
-const outcomeTabs: Array<{ value: ResultOutcome; label: string; count: (run: Run) => number }> = [
+/** The colour the run's bar gives a decision, so the filter under it is also its legend. */
+const colourOf = (outcome: ResultOutcome) => segments.find(segment => segment.outcome === outcome)?.colour
+
+/** How the results can be narrowed, the one that wants a person first. */
+const outcomeTabs: Array<{ value: ResultOutcome; label: string; colour?: string; count: (run: Run) => number }> = [
   { value: '', label: 'All', count: run => run.view?.scored ?? 0 },
-  { value: 'exclude', label: 'Exclude', count: run => run.view?.documents.excluded ?? 0 },
-  { value: 'review', label: 'Review', count: run => run.view?.documents.review ?? 0 },
-  { value: 'keep', label: 'Keep', count: run => run.view?.documents.kept ?? 0 },
-  { value: 'tag', label: 'Tagged', count: run => run.view?.documents.tagged ?? 0 },
-  { value: 'not_asked', label: 'Not asked', count: run => run.view?.documents.not_asked ?? 0 },
-  { value: 'error', label: 'Errors', count: run => run.view?.documents.errors ?? 0 },
+  { value: 'review', label: 'To review', colour: colourOf('review'), count: run => run.view?.documents.review ?? 0 },
+  { value: 'keep', label: 'Kept', colour: colourOf('keep'), count: run => run.view?.documents.kept ?? 0 },
+  { value: 'tag', label: 'Tagged', colour: 'bg-moss', count: run => run.view?.documents.tagged ?? 0 },
+  { value: 'exclude', label: 'Excluded', colour: colourOf('exclude'), count: run => run.view?.documents.excluded ?? 0 },
+  { value: 'not_asked', label: 'Not asked', colour: colourOf('not_asked'), count: run => run.view?.documents.not_asked ?? 0 },
+  { value: 'error', label: 'Errors', colour: colourOf('error'), count: run => run.view?.documents.errors ?? 0 },
 ]
 
 /**
@@ -23,12 +28,14 @@ const outcomeTabs: Array<{ value: ResultOutcome; label: string; count: (run: Run
  * choice landed on sorts by that option's probability when pressed. A row opens to show
  * every probability.
  */
-export function ResultsSection({ run, questions, view, setView, loading }: {
+export function ResultsSection({ run, questions, view, setView, loading, aside }: {
   run: Run
   questions: Question[]
   view: RunDetailQuery
   setView: (view: RunDetailQuery) => void
   loading?: boolean
+  /** What the page puts at the end of the filter's row. */
+  aside?: React.ReactNode
 }) {
   const [open, setOpen] = useState<Set<string>>(new Set())
   const total = run.view?.result_total ?? run.results.length
@@ -44,30 +51,36 @@ export function ResultsSection({ run, questions, view, setView, loading }: {
     else next.add(key)
     return next
   })
-  const columns = 3 + questions.length
+  // Narrowed to one decision, a row has no need to repeat it: the column is left to the tags, when any row has one.
+  const decided = !view.outcome || run.results.some(result => tagsOf(result).length > 0)
+  const columns = 2 + (decided ? 1 : 0) + questions.length
 
   // An order no column header names: one option of a choice. It says so, and how to leave it.
   const optionSort = view.sort.includes(':') ? keys.find(([key]) => key === view.sort)?.[1] ?? view.sort : ''
 
-  return <section className="grid gap-2">
-    <div className="flex flex-wrap items-center gap-1" role="tablist" aria-label="Filter by decision">
-      {outcomeTabs.map(tab => !tab.value || tab.count(run) > 0 || view.outcome === tab.value ? <button type="button" role="tab" aria-selected={view.outcome === tab.value} key={tab.label} onClick={() => setView({ ...view, outcome: tab.value, page: 1 })}
-        className="inline-flex h-7 items-center gap-1.5 rounded-full px-3 text-xs text-muted-foreground hover:bg-muted hover:text-foreground aria-selected:bg-foreground aria-selected:text-background">
-        {tab.label}<span className="tabular-nums opacity-70">{number(tab.count(run))}</span>
-      </button> : null)}
-      {optionSort && <span className="ml-auto inline-flex h-7 items-center gap-1 rounded-full bg-flame-soft pr-1 pl-3 text-xs text-flame-ink">
+  return <section className="grid gap-3">
+    <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
+      <div className="-ml-1 flex min-w-0 flex-wrap items-center gap-0.5" role="tablist" aria-label="Filter by decision">
+        {outcomeTabs.map(tab => !tab.value || tab.count(run) > 0 || view.outcome === tab.value ? <button type="button" role="tab" aria-selected={view.outcome === tab.value} key={tab.label} onClick={() => setView({ ...view, outcome: tab.value, page: 1 })}
+          className={`${SEGMENT} gap-2 px-2.5 aria-selected:bg-muted aria-selected:shadow-none`}>
+          {tab.colour && <i className={`size-2 shrink-0 rounded-[2px] ${tab.colour}`} />}{tab.label}<span className="tabular-nums text-muted-foreground">{number(tab.count(run))}</span>
+        </button> : null)}
+      </div>
+      <span className="flex-1" />
+      {optionSort && <span className="inline-flex h-7 items-center gap-1 rounded-full bg-flame-soft pr-1 pl-3 text-xs text-flame-ink">
         Sorted by {optionSort}
         <IconButton size="icon-xs" variant="ghost" label={effectiveDirection(view) === 'asc' ? 'Lowest first. Show highest first' : 'Highest first. Show lowest first'} onClick={() => setView({ ...view, direction: effectiveDirection(view) === 'asc' ? 'desc' : 'asc', page: 1 })}>{effectiveDirection(view) === 'asc' ? <ArrowUp /> : <ArrowDown />}</IconButton>
         <IconButton size="icon-xs" variant="ghost" label="Back to the order they were scored in" onClick={() => setView({ ...view, sort: '', direction: '', page: 1 })}><X /></IconButton>
       </span>}
+      {aside}
     </div>
 
-    <div className={`-mx-3 overflow-x-auto [&_table]:min-w-[640px] [&_th]:p-0 [&_tr]:border-0 ${loading ? 'opacity-65' : ''}`}>
+    <div className={`-mx-3 overflow-x-auto [&_table]:min-w-[640px] [&_th]:p-0 [&_tr]:border-b-0! ${loading ? 'opacity-65' : ''}`}>
       <Table>
         <TableHeader><TableRow className="hover:bg-transparent">
           <TableHead className="w-8" aria-label="Open" />
           <SortHeader label="Document" sortKey="resource" view={view} onSort={sortBy} />
-          <SortHeader label="Decision" sortKey="decision" view={view} onSort={sortBy} />
+          {decided && (view.outcome ? <TableHead className="px-2 text-xs font-normal text-muted-foreground">Tags</TableHead> : <SortHeader label="Decision" sortKey="decision" view={view} onSort={sortBy} />)}
           {questions.map(question => <SortHeader key={question.id} label={question.id} note={isChoice(question) ? ((question.options || []).some(option => option.action === 'exclude') ? 'winner · junk' : 'winner') : `≥ ${question.threshold.toFixed(2)}`} sortKey={question.id} view={view} onSort={sortBy} />)}
         </TableRow></TableHeader>
         <TableBody>
@@ -82,7 +95,7 @@ export function ResultsSection({ run, questions, view, setView, loading }: {
                   <b title={result.resource}>{tail(result.resource)}</b>
                   <small><SourceIcon source={result.source} size={12} className="mr-1 align-[-2px]" />{result.source}{result.sampled ? ` · sampled ${compact(result.sampled.sent_chars)} of ${compact(result.sampled.total_chars)} chars` : ''}{(result.attempts || 0) > 1 ? ` · ${result.attempts} requests` : ''}</small>
                 </TableCell>
-                <TableCell className="min-w-24"><DecisionBadge decision={decision} />{tagsOf(result).map(tag => <span className="ml-1 inline-flex rounded-full bg-secondary px-2 py-0.5 text-xs" key={tag}>{tag}</span>)}</TableCell>
+                {decided && <TableCell className="min-w-24"><span className="flex flex-wrap items-center gap-1">{!view.outcome && <DecisionBadge decision={decision} />}{tagsOf(result).map(tag => <span className="inline-flex rounded-full bg-moss-soft px-2 py-0.5 text-xs text-moss" key={tag}>{tag}</span>)}</span></TableCell>}
                 {result.error
                   ? <TableCell className="max-w-96 truncate text-xs text-destructive" colSpan={questions.length}>{result.error}</TableCell>
                   : questions.map(question => <TableCell key={question.id}><AnswerCell question={question} result={result} onSort={sortBy} /></TableCell>)}

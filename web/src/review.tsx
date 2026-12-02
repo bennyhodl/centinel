@@ -9,6 +9,7 @@ import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle, Di
 import { characters, number, plural, tail } from './format'
 import { isChoice } from './policy'
 import { type Answers, buildReview, decidingScore, modelAnswers, REVIEW_QUEUE, swipe, unsure } from './review-logic'
+import { ExtractedText } from './reading'
 import { DocumentLink, Empty, ErrorBox, PageHeader, SectionHead, shortSha, Spinner } from './ui'
 
 const detail = 'See how the model read a document, and say where it is wrong.'
@@ -113,7 +114,7 @@ function Card({ candidate, questions, evaluation, busy, error, last, left, onSub
       <div className="max-h-[55svh] min-h-0 flex-1 overflow-y-auto pr-3 pb-6 xl:max-h-none">
         {text.error ? <ErrorBox error={text.error} />
           : text.data ? <>
-            <p className="max-w-[72ch] font-reading text-base leading-[26px] whitespace-pre-wrap wrap-anywhere">{text.data.text}</p>
+            <ExtractedText text={text.data.text} className="max-w-[72ch]" />
             {text.data.truncated && <p className="mt-4 text-xs text-muted-foreground">The first {characters(text.data.chars)} of {characters(text.data.total_chars)}. <DocumentLink doc={candidate} className="text-foreground underline underline-offset-2">Open the document</DocumentLink> for the rest.</p>}
           </>
           : <div className="flex items-center gap-2 py-6 text-sm text-muted-foreground"><Spinner /> Reading…</div>}

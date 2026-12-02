@@ -1,6 +1,6 @@
 import { useEffect } from 'react'
 import { useQuery, useQueryClient, type QueryKey } from '@tanstack/react-query'
-import { useNavigate } from '@tanstack/react-router'
+import { Link, useNavigate } from '@tanstack/react-router'
 import { jobEventsUrl, type JobEvent, type JobState } from './api'
 import { activeJobs, foldJob, jobProgress, jobTitle } from './job-state'
 import { percent } from './format'
@@ -131,15 +131,14 @@ export function useOpenJob() {
  * the share beside it. A click opens the job. The collapsed rail keeps the ring.
  */
 export function WorkingNow() {
-  const open = useOpenJob()
   const running = activeJobs(useJobs())
   if (!running.length) return null
   return <SidebarMenu className="gap-px">
     {running.map(job => {
       const share = shareOf(job)
       return <SidebarMenuItem key={job.id}>
-        <SidebarMenuButton onClick={() => open(job.id)} tooltip={[jobTitle(job), share].filter(Boolean).join(' · ')} className="h-8 gap-2.5 pr-11 text-[13px] font-medium text-flame-ink hover:text-flame-ink">
-          <Ring job={job} /><span className="truncate">{jobTitle(job)}</span>
+        <SidebarMenuButton asChild tooltip={[jobTitle(job), share].filter(Boolean).join(' · ')} className="h-8 gap-2.5 pr-11 text-[13px] font-medium text-flame-ink hover:text-flame-ink">
+          <Link to="/jobs/$id" params={{ id: job.id }}><Ring job={job} /><span className="truncate">{jobTitle(job)}</span></Link>
         </SidebarMenuButton>
         <SidebarMenuBadge className="top-1.5 text-[11px] font-medium tabular-nums text-flame-ink/80">{share}</SidebarMenuBadge>
       </SidebarMenuItem>
@@ -152,12 +151,11 @@ const shareOf = (job: JobState) => { const at = jobProgress(job); return percent
 
 /**
  * A job under way, as one band wherever it is met: what it is doing, how much of it is
- * done, the thing in hand, and a bar under them. The whole band opens the job. `at` is the
- * count it shows, which is one source's own on that source's page.
+ * done, the thing in hand, and a bar under them. The whole band is a link to the job. `at`
+ * is the count it shows, which is one source's own on that source's page.
  */
 export function RunBand({ job, title, detail, at = jobProgress(job), current }: { job: JobState; title: string; detail?: string; at?: { done: number; total: number }; /** What it has in hand right now: a file's name, a count in words. */ current?: string }) {
-  const open = useOpenJob()
-  return <button type="button" onClick={() => open(job.id)} className="grid w-full min-w-0 gap-3 rounded-xl bg-flame-soft/55 px-4 pt-3.5 pb-4 text-left transition-colors duration-(--motion-micro) hover:bg-flame-soft/80 dark:bg-flame-soft/70 dark:hover:bg-flame-soft">
+  return <Link to="/jobs/$id" params={{ id: job.id }} className="grid w-full min-w-0 gap-3 rounded-xl bg-flame-soft/55 px-4 pt-3.5 pb-4 text-left outline-none transition-colors duration-(--motion-micro) hover:bg-flame-soft/80 focus-visible:ring-2 focus-visible:ring-ring/50 dark:bg-flame-soft/70 dark:hover:bg-flame-soft">
     <span className="flex min-w-0 items-baseline gap-x-3">
       <span className="flex shrink-0 items-center gap-2.5 text-sm font-medium text-flame-ink"><Pulse />{title}</span>
       {detail && <span className="min-w-0 shrink-0 text-[13px] text-flame-ink/75 max-sm:hidden">{detail}</span>}
@@ -166,7 +164,7 @@ export function RunBand({ job, title, detail, at = jobProgress(job), current }: 
     </span>
     <span className="block h-1 overflow-hidden rounded-full bg-flame/15"><i className="block h-full rounded-full bg-flame transition-[width] duration-(--motion-progress) ease-out" style={{ width: `${at ? Math.min(1, at.done / at.total) * 100 : 0}%` }} /></span>
     {detail && <span className="-mt-1 text-xs text-flame-ink/75 sm:hidden">{detail}</span>}
-  </button>
+  </Link>
 }
 
 /** A job's progress as a ring around the live dot. */
