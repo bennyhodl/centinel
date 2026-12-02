@@ -7,6 +7,7 @@ import { Alert, AlertDescription } from '@/components/ui/alert'
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
 import type { Account, DocumentIdentity } from './api'
+import { moment } from './format'
 import { decisionLabels, type Decision } from './policy'
 
 const BECH32_ALPHABET = 'qpzry9x8gf2tvdw0s3jn54khce6mua7l'
@@ -55,24 +56,37 @@ export function documentTransition(doc: DocumentIdentity): React.CSSProperties {
 }
 
 /**
- * How every page opens: its name, the few numbers that say where it stands, and what can
- * be done from it on the right. `detail` is for those numbers. What the page is for goes
- * in `hint`, behind a mark beside the title, so it is there for whoever asks and not read
- * on every visit.
+ * How every page opens, on one line where there is room: its name, the few numbers that
+ * say where it stands, and what can be done from it on the right. `detail` is for those
+ * numbers. What the page is for goes in `hint`, behind a mark beside the title, so it is
+ * there for whoever asks and not read on every visit.
  */
 export function PageHeader({ eyebrow, title, detail, hint, titleStyle, children }: { eyebrow?: React.ReactNode; title: string; detail?: React.ReactNode; hint?: string; titleStyle?: React.CSSProperties; children?: React.ReactNode }) {
-  return <header className="mb-6 flex flex-wrap items-end justify-between gap-x-6 gap-y-3">
+  return <header className="mb-7 flex min-h-9 flex-wrap items-center justify-between gap-x-6 gap-y-3">
     <div className="min-w-0">
-      {eyebrow && <div className="mb-1.5 text-[13px] text-muted-foreground">{eyebrow}</div>}
-      <div className="flex items-center gap-2">
-        <h1 className="w-fit font-serif text-[30px] leading-9 tracking-[-0.01em] wrap-anywhere" style={titleStyle}>{title}</h1>
+      {eyebrow && <div className="mb-2 text-[13px] text-muted-foreground">{eyebrow}</div>}
+      <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5">
+        <h1 className="w-fit text-xl leading-7 font-semibold tracking-[-0.015em] wrap-anywhere" style={titleStyle}>{title}</h1>
+        {detail && <div className="text-[13px] text-muted-foreground">{detail}</div>}
         {hint && <Hint>{hint}</Hint>}
       </div>
-      {detail && <p className="mt-0.5 text-[13px] text-muted-foreground">{detail}</p>}
     </div>
     {children}
   </header>
 }
+
+/** An instant as a person would say it, with the exact one behind a hover. One way to show a time. */
+export function When({ at, className }: { at: string | number; className?: string }) {
+  const instant = new Date(at)
+  return <time dateTime={Number.isNaN(instant.getTime()) ? undefined : instant.toISOString()} title={instant.toLocaleString()} className={className}>{moment(at)}</time>
+}
+
+/**
+ * A row of a list. Nothing is ruled under it: rows are told apart by their spacing, and
+ * the one under the pointer lifts off the page. It bleeds a little either side, so its
+ * text still lines up with the page's edge.
+ */
+export const LIST_ROW = '-mx-3 rounded-lg px-3 transition-colors duration-(--motion-micro) hover:bg-hover'
 
 /** A question mark that answers when pressed: what this is, in a sentence or two. Works under a finger as under a pointer. */
 export function Hint({ children }: { children: React.ReactNode }) {
@@ -82,10 +96,10 @@ export function Hint({ children }: { children: React.ReactNode }) {
   </Popover>
 }
 
-/** The quiet label a list or panel starts with, and what is worth saying beside it. */
-export function SectionRule({ children, aside }: { children: React.ReactNode; aside?: React.ReactNode }) {
-  return <div className="flex min-h-9 items-center justify-between gap-3 border-b">
-    <span className="text-xs font-medium text-muted-foreground">{children}</span>
+/** What a list or panel is, said once above it, and what is worth saying beside that. */
+export function SectionHead({ children, aside }: { children: React.ReactNode; aside?: React.ReactNode }) {
+  return <div className="mb-1 flex min-h-8 items-center justify-between gap-3">
+    <h2 className="text-[13px] font-medium">{children}</h2>
     {aside && <span className="text-xs text-muted-foreground">{aside}</span>}
   </div>
 }
@@ -164,6 +178,6 @@ export function ScoreBar({ value, threshold, review, tone }: { value: number; th
       <i className="absolute inset-y-0 left-0 rounded bg-primary/60" style={{ width: at(value) }} />
       {threshold != null && <b className="absolute -inset-y-1 w-0.5 rounded bg-primary" style={{ left: at(threshold) }} />}
     </span>
-    <span className="min-w-8 text-right font-mono text-xs font-semibold">{value.toFixed(2)}</span>
+    <span className="min-w-8 text-right text-xs tabular-nums text-muted-foreground">{value.toFixed(2)}</span>
   </span>
 }

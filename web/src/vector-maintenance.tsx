@@ -7,7 +7,7 @@ import { Bar, useJobs, useOpenJob } from './jobs'
 import { jobTitle } from './job-state'
 import { number, plural } from './format'
 import { queries } from './queries'
-import { Empty, ErrorBox, PageHeader, SectionRule, Spinner } from './ui'
+import { Empty, ErrorBox, PageHeader, SectionHead, Spinner } from './ui'
 import { Button } from '@/components/ui/button'
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 
@@ -39,7 +39,7 @@ export function VectorMaintenance({ reportId, onReport }: { reportId: string; on
       <div className="flex flex-wrap items-center justify-between gap-3"><span className="flex items-center gap-2 text-sm"><Spinner />{active.message || active.step || jobTitle(active)}</span><Button variant="outline" size="sm" onClick={() => openJob(active.id)}>Open job</Button></div>
       <Bar job={active} />
     </div>}
-    <SectionRule aside={report?.version ? `Audited table version ${report.version}` : undefined}>Verification report</SectionRule>
+    <SectionHead aside={report?.version ? `Audited table version ${report.version}` : undefined}>Verification report</SectionHead>
     {!report && !error && <Empty>{reportId ? 'The report will appear when this job finishes.' : 'Run verification to check the derived vector table. No archive files are removed by maintenance.'}</Empty>}
     {report && <div className="grid gap-7 pt-5">
       <div className="grid gap-2">
@@ -50,12 +50,12 @@ export function VectorMaintenance({ reportId, onReport }: { reportId: string; on
         <p className="font-mono text-xs text-muted-foreground wrap-anywhere">{report.vectors}</p>
       </div>
       {unreadable.length > 0 && <Fragments report={report} />}
-      {unreadable.length > 0 && !report.repaired && <div className="grid justify-items-start gap-3 border-t pt-5">
+      {unreadable.length > 0 && !report.repaired && <div className="grid justify-items-start gap-3 pt-5">
         <p className="max-w-2xl text-sm">Repair removes the unreadable fragments from the derived vector table. Their chunks can be embedded again from the index. Archived documents and source logs stay intact.</p>
         <p className="text-sm text-muted-foreground">Repair rechecks this report against the current table. If the table or findings changed, run verification again.</p>
         <Button variant="destructive" disabled={busy} onClick={() => setConfirmRepair(true)}><Wrench />Review repair</Button>
       </div>}
-      {report.repaired && <div className="grid justify-items-start gap-4 border-t pt-5">
+      {report.repaired && <div className="grid justify-items-start gap-4 pt-5">
         <p className="text-sm">Removed {plural(report.repaired.fragments_dropped, 'derived vector fragment')}, approximately {plural(report.repaired.estimated_rows, 'vector row')}. No archive files were deleted.</p>
         {report.repaired.fragments_dropped > 0 && <>
           <p className="max-w-2xl text-sm text-muted-foreground">Check the storage that lost these writes before embedding again. The normal embed stage uses the configured model for missing indexed chunks, removes vectors no longer in the index, and maintains the table. Model calls may incur costs.</p>
@@ -78,8 +78,8 @@ export function VectorMaintenance({ reportId, onReport }: { reportId: string; on
 
 function Fragments({ report }: { report: VectorReport }) {
   return <div className="grid gap-3">
-    <SectionRule>{report.repaired ? 'Removed fragments' : 'Unreadable fragments'}</SectionRule>
-    <ul className="divide-y">{report.unreadable?.map(fragment => <li key={fragment.id} className="grid gap-2 py-4">
+    <SectionHead>{report.repaired ? 'Removed fragments' : 'Unreadable fragments'}</SectionHead>
+    <ul className="">{report.unreadable?.map(fragment => <li key={fragment.id} className="grid gap-2 py-4">
       <div className="flex flex-wrap items-baseline gap-3"><span className="font-mono text-sm font-semibold">Fragment {fragment.id}</span><span className="text-xs text-muted-foreground">{fragment.physical_rows === undefined ? 'Unknown row count' : `Approximately ${plural(fragment.physical_rows, 'row')}`}</span></div>
       <ul className="grid gap-1">{fragment.data_files.map(file => <li key={file} className="font-mono text-xs wrap-anywhere">{file}</li>)}</ul>
       <p className="whitespace-pre-wrap text-xs text-destructive wrap-anywhere">{fragment.error}</p>

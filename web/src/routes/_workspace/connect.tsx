@@ -4,7 +4,7 @@ import { createFileRoute } from '@tanstack/react-router'
 import { api } from '../../api'
 import { queries } from '../../queries'
 import { AgentTabs } from '../../agents'
-import { ErrorBox, Hint, PageHeader, SectionRule, SEGMENT, SEGMENTS } from '../../ui'
+import { ErrorBox, Hint, PageHeader, SectionHead, SEGMENT, SEGMENTS } from '../../ui'
 import { CopyBlock } from '../../copy'
 import { Skeleton } from '@/components/ui/skeleton'
 
@@ -31,14 +31,14 @@ function ConnectSkeleton() {
     <PageHeader title="Agents" hint={hint}><AgentTabs /></PageHeader>
     <div aria-busy className="grid grid-cols-1 gap-9">
       <section className="grid grid-cols-1 gap-4">
-        <SectionRule>Add the server</SectionRule>
+        <SectionHead>Add the server</SectionHead>
         <Skeleton className="h-[38px] w-[330px] max-w-full rounded-lg" />
         <Skeleton className="h-12 rounded-[10px]" />
         <p className="text-[13px]"><Skeleton mask="Run once. Claude Code keeps it for every project. Sign in and allow access when the client opens your browser." /></p>
       </section>
       <section className="grid grid-cols-1">
-        <SectionRule aside={<Skeleton mask="5 tools · read only" />}>What the agent gets</SectionRule>
-        {Array.from({ length: 5 }, (_, i) => <div key={i} className="grid gap-x-4 gap-y-0.5 border-b py-2.5 text-[13px] sm:grid-cols-[112px_minmax(0,1fr)]"><span className="font-mono"><Skeleton mask="search" /></span><span><Skeleton mask="Find documents in the corpus by meaning and by words." /></span></div>)}
+        <SectionHead aside={<Skeleton mask="5 tools · read only" />}>What the agent gets</SectionHead>
+        {Array.from({ length: 5 }, (_, i) => <div key={i} className="grid gap-x-4 gap-y-0.5 py-2.5 text-[13px] sm:grid-cols-[112px_minmax(0,1fr)]"><span className="font-mono"><Skeleton mask="search" /></span><span><Skeleton mask="Find documents in the corpus by meaning and by words." /></span></div>)}
       </section>
     </div>
   </>
@@ -56,7 +56,7 @@ function Connect() {
     <PageHeader title="Agents" hint={hint}><AgentTabs /></PageHeader>
     <div className="grid grid-cols-1 gap-9">
       <section className="grid grid-cols-1 gap-4">
-        <SectionRule aside={<Hint>{system.data?.public_url ? 'The address is the one the server publishes: CENTINEL_PUBLIC_URL, or its tailnet address under serve --tailscale.' : 'The address is this page’s host. Run serve --tailscale, or set CENTINEL_PUBLIC_URL, when agents reach it somewhere else.'}</Hint>}>Add the server</SectionRule>
+        <SectionHead aside={<Hint>{system.data?.public_url ? 'The address is the one the server publishes: CENTINEL_PUBLIC_URL, or its tailnet address under serve --tailscale.' : 'The address is this page’s host. Run serve --tailscale, or set CENTINEL_PUBLIC_URL, when agents reach it somewhere else.'}</Hint>}>Add the server</SectionHead>
         <div className={SEGMENTS} role="tablist">
           {clients.map(c => <button type="button" role="tab" aria-selected={client === c.id} key={c.id} onClick={() => setClient(c.id)} className={SEGMENT}>{c.label}</button>)}
         </div>
@@ -64,9 +64,9 @@ function Connect() {
         <p className="text-[13px] text-muted-foreground">{chosen.note} Sign in and allow access when the client opens your browser.</p>
       </section>
       <section className="grid grid-cols-1">
-        <SectionRule aside={`${tools.length} tools · read only`}>What the agent gets</SectionRule>
+        <SectionHead aside={`${tools.length} tools · read only`}>What the agent gets</SectionHead>
         {ops.error && <ErrorBox error={ops.error} />}
-        {tools.map(op => <div key={op.name} className="grid gap-x-4 gap-y-0.5 border-b py-2.5 text-[13px] sm:grid-cols-[112px_minmax(0,1fr)]"><span className="font-mono font-medium">{op.name}</span><span className="text-muted-foreground">{op.about}</span></div>)}
+        {tools.map(op => <div key={op.name} className="grid gap-x-4 gap-y-0.5 py-2.5 text-[13px] sm:grid-cols-[112px_minmax(0,1fr)]"><span className="font-mono font-medium">{op.name}</span><span className="text-muted-foreground">{op.about}</span></div>)}
       </section>
     </div>
   </>

@@ -3,22 +3,23 @@ import { useQuery } from '@tanstack/react-query'
 import { getRouteApi, Link } from '@tanstack/react-router'
 import { AtSign, ChevronLeft, ExternalLink, FileText, Mail, PenLine, Search } from 'lucide-react'
 import type { RolodexListed, RolodexShow } from './api'
+import { useIsMobile } from './hooks/use-mobile'
 import type { DrawnNode } from './graph-data'
 import { SourceIcon } from './host-icon'
-import { howNamed, personGraph, weightOf } from './rolodex-logic'
+import { howNamed, personGraph, strongest, weightOf } from './rolodex-logic'
 import { queries } from './queries'
+import { SourcePicker } from './picker'
 import { number, plural } from './format'
-import { ErrorBox, PageHeader, SectionRule } from './ui'
+import { ErrorBox, LIST_ROW, PageHeader, SectionHead } from './ui'
 import { Input } from '@/components/ui/input'
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { Skeleton } from '@/components/ui/skeleton'
 
 const listRoute = getRouteApi('/_workspace/rolodex/')
 
 const listDetail = 'The people this archive names by linking to them. Open a name to see every source it comes up in.'
 
-/** Radix's select has no empty value, so "every source" is spelled out. */
-const EVERY = 'all'
+/** How many of a source's pages a person's page names. Enough to recognise the kind of page; the count says the rest. */
+const EXAMPLES = 3
 
 /** A source's chip, the same slate mark a search result wears. */
 const chip = 'inline-flex items-center gap-1.5 rounded-full bg-muted py-0.5 pr-2 pl-1.5 text-xs text-foreground/80'
@@ -32,7 +33,6 @@ export function RolodexPage() {
   const search = listRoute.useSearch()
   const navigate = listRoute.useNavigate()
   const list = useQuery(queries.rolodex(search))
-  const sources = useQuery(queries.sourceHosts())
   // Typed into a box and written to the address a moment later, so each keystroke is not a
   // request. The draft lives only while someone types; otherwise the box shows the address,
   // so the back button or a link to another search is never written over by a stale draft.
@@ -52,13 +52,7 @@ export function RolodexPage() {
           <Search className="pointer-events-none absolute top-1/2 left-2.5 size-4 -translate-y-1/2 text-muted-foreground" />
           <Input value={typed} onChange={event => setDraft(event.target.value)} placeholder="Search a name" aria-label="Search a name" className="pl-8" />
         </div>
-        <Select value={search.source || EVERY} onValueChange={value => void navigate({ search: previous => ({ ...previous, source: value === EVERY ? '' : value }), replace: true })}>
-          <SelectTrigger className="w-40 shrink-0 sm:w-48" aria-label="Source"><SelectValue /></SelectTrigger>
-          <SelectContent>
-            <SelectItem value={EVERY}>All sources</SelectItem>
-            {Object.keys(sources.data ?? {}).sort().map(source => <SelectItem key={source} value={source}><SourceIcon source={source} size={14} />{source}</SelectItem>)}
-          </SelectContent>
-        </Select>
+        <SourcePicker value={search.source} all="All sources" onChange={source => void navigate({ search: previous => ({ ...previous, source }), replace: true })} className="max-w-44 shrink-0" />
       </Controls>
     </PageHeader>
     <div className="grid grid-cols-1 gap-7">
@@ -68,10 +62,10 @@ export function RolodexPage() {
         {data?.people.map(person => <PersonRow key={person.key} person={person} />)}
         {data && !data.people.length && <Nobody>
           {search.name
-            ? <><span className="font-serif text-2xl text-foreground">No link names “{search.name}”</span><span>It may still be written in a document. <Link to="/rolodex/$name" params={{ name: search.name }} className="text-foreground underline underline-offset-4">Look for it in document text</Link>.</span></>
+            ? <><span className="text-base font-semibold text-foreground">No link names “{search.name}”</span><span>It may still be written in a document. <Link to="/rolodex/$name" params={{ name: search.name }} className="text-foreground underline underline-offset-4">Look for it in document text</Link>.</span></>
             : data.pages
-              ? <><span className="font-serif text-2xl text-foreground">No link in these pages names anybody</span><span>Names come from links that point at a person: an address, an account, a page about them.</span></>
-              : <><span className="font-serif text-2xl text-foreground">Nothing collected yet</span><span>Once a source has been collected, the people its pages link to appear here.</span></>}
+              ? <><span className="text-base font-semibold text-foreground">No link in these pages names anybody</span><span>Names come from links that point at a person: an address, an account, a page about them.</span></>
+              : <><span className="text-base font-semibold text-foreground">Nothing collected yet</span><span>Once a source has been collected, the people its pages link to appear here.</span></>}
         </Nobody>}
         {data && (data.matched > data.people.length || data.unnamed > 0 || data.unread > 0) && <Notes>
           {data.matched > data.people.length && <Note>… and {plural(data.matched - data.people.length, 'more name')} — narrow the search to reach them.</Note>}
@@ -90,7 +84,7 @@ function Controls({ children }: { children: ReactNode }) {
 
 /** The column heads over the list. */
 function ListHead() {
-  return <div className={`flex h-9 items-center gap-6 border-b ${caps}`}>
+  return <div className={`flex h-9 items-center gap-6 ${caps}`}>
     <span className="flex-1">Name</span>
     <span className="hidden w-80 sm:block">Sources</span>
     <span className="w-16 text-right">Pages</span>
@@ -99,7 +93,7 @@ function ListHead() {
 
 function PersonRow({ person }: { person: RolodexListed }) {
   const ids = [...person.emails, ...person.profiles]
-  return <div className="group relative flex flex-wrap items-center gap-x-6 gap-y-2 border-b py-3 hover:bg-hover sm:flex-nowrap">
+  return <div className={`group relative flex flex-wrap items-center gap-x-6 gap-y-2 py-2.5 sm:flex-nowrap ${LIST_ROW}`}>
     <span className="grid min-w-0 flex-1 basis-[calc(100%-5.5rem)] gap-0.5 sm:basis-0">
       <Link to="/rolodex/$name" params={{ name: person.name }} className="w-fit max-w-full truncate text-sm leading-5 font-medium after:absolute after:inset-0">{person.name}</Link>
       {ids.length
@@ -120,13 +114,13 @@ export function RolodexSkeleton() {
     <PageHeader title="Rolodex" hint={listDetail} detail=" ">
       <Controls>
         <div className="relative min-w-0 flex-1 sm:w-64 sm:flex-none"><Search className="pointer-events-none absolute top-1/2 left-2.5 size-4 -translate-y-1/2 text-muted-foreground" /><Input disabled placeholder="Search a name" className="pl-8" /></div>
-        <Skeleton className="h-9 w-40 shrink-0 rounded-md sm:w-48" />
+        <Skeleton className="h-9 w-28 shrink-0 rounded-md" />
       </Controls>
     </PageHeader>
     <div aria-busy className="grid grid-cols-1 gap-7">
       <section className="grid">
         <ListHead />
-        {Array.from({ length: 6 }, (_, i) => <div key={i} className="flex items-center gap-6 border-b py-3">
+        {Array.from({ length: 6 }, (_, i) => <div key={i} className="flex items-center gap-6 py-3">
           <span className="grid flex-1 gap-0.5"><span className="text-sm leading-5"><Skeleton mask="Guido Maniscalco" /></span><span className="font-mono text-xs"><Skeleton mask="guido.maniscalco@tampagov.net" /></span></span>
           <span className="hidden w-80 sm:block"><Skeleton className="h-5 w-20 rounded-full" /></span>
           <span className="w-16 text-right text-[13px]"><Skeleton mask="12" /></span>
@@ -185,20 +179,20 @@ export function PersonPage({ name }: { name: string }) {
         <Section title="Sources" aside={sources.length ? 'every one the name comes up in' : undefined}>
           {sources.map(appearance => {
             const pages = person?.sources[appearance.source]
-            return <div key={appearance.source} className="grid gap-2 border-b py-4">
+            return <div key={appearance.source} className="grid grid-cols-1 gap-2 py-3">
               <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
                 <SourceIcon source={appearance.source} size={22} className="text-xs" />
                 <b className="text-sm font-medium">{appearance.source}</b>
                 <span className="text-xs text-muted-foreground sm:ml-auto sm:text-right">{howNamed(appearance, plural)}</span>
               </div>
-              {pages && <div className="ml-[34px] grid gap-1">
-                {pages.examples.map(address => <a key={address} href={address} target="_blank" rel="noreferrer" className="group inline-flex max-w-full items-center gap-1.5 font-mono text-xs text-ink-soft hover:underline hover:underline-offset-4"><span className="truncate">{address.replace(/^https?:\/\//, '')}</span><ExternalLink className="size-3 shrink-0 text-muted-foreground opacity-0 transition-opacity duration-(--motion-micro) group-hover:opacity-100" /></a>)}
-                {pages.pages > pages.examples.length && <span className="text-xs text-muted-foreground">… and {plural(pages.pages - pages.examples.length, 'more page')}</span>}
+              {pages && <div className="ml-[34px] grid grid-cols-1 gap-1">
+                {pages.examples.slice(0, EXAMPLES).map(address => <a key={address} href={address} target="_blank" rel="noreferrer" className="group inline-flex max-w-full items-center gap-1.5 font-mono text-xs text-ink-soft hover:underline hover:underline-offset-4"><span className="truncate">{address.replace(/^https?:\/\//, '')}</span><ExternalLink className="size-3 shrink-0 text-muted-foreground opacity-0 transition-opacity duration-(--motion-micro) group-hover:opacity-100" /></a>)}
+                {pages.pages > EXAMPLES && <span className="text-xs text-muted-foreground">and {plural(pages.pages - Math.min(EXAMPLES, pages.examples.length), 'more page')}</span>}
               </div>}
             </div>
           })}
           {!sources.length && <Nobody>
-            <span className="font-serif text-2xl text-foreground">Nobody by this name</span>
+            <span className="text-base font-semibold text-foreground">Nobody by this name</span>
             <span>No link carries this name and no indexed document holds it, spelled this way.</span>
           </Nobody>}
           {(!indexed || unread > 0) && <Notes>
@@ -240,10 +234,10 @@ export function PersonSkeleton({ name }: { name: string }) {
           <g className="fill-track"><circle cx="100" cy="40" r="9" /><circle cx="220" cy="40" r="8" /><circle cx="80" cy="160" r="6" /><circle cx="160" cy="165" r="6" /><circle cx="240" cy="160" r="6" /></g>
         </svg>
       </div>
-        <Section title="Sources">{Array.from({ length: 2 }, (_, i) => <div key={i} className="grid gap-2 border-b py-4"><span className="text-[15px]"><Skeleton mask="tampa · linked from 3 pages · named in 38 documents" /></span><span className="ml-[34px] font-mono text-xs"><Skeleton mask="www.tampa.gov/city-council" /></span></div>)}</Section>
+        <Section title="Sources">{Array.from({ length: 2 }, (_, i) => <div key={i} className="grid gap-2 py-4"><span className="text-[15px]"><Skeleton mask="tampa · linked from 3 pages · named in 38 documents" /></span><span className="ml-[34px] font-mono text-xs"><Skeleton mask="www.tampa.gov/city-council" /></span></div>)}</Section>
       </div>
       <div className="grid min-w-0 grid-cols-1 content-start gap-8">
-        <Section title="Addresses"><div className="border-b py-2.5 font-mono text-xs"><Skeleton mask="lviera@tampagov.net" /></div></Section>
+        <Section title="Addresses"><div className="py-2.5 font-mono text-xs"><Skeleton mask="lviera@tampagov.net" /></div></Section>
       </div>
     </div>
   </div>
@@ -254,7 +248,7 @@ function Back() {
 }
 
 function Section({ title, aside, children }: { title: string; aside?: ReactNode; children: ReactNode }) {
-  return <section className="grid min-w-0 grid-cols-1 content-start"><SectionRule aside={aside}>{title}</SectionRule>{children}</section>
+  return <section className="grid min-w-0 grid-cols-1 content-start"><SectionHead aside={aside}>{title}</SectionHead>{children}</section>
 }
 
 /** One address, account, page or spelling: its mark, the thing itself, and how many pages carry it. */
@@ -265,7 +259,7 @@ function Row({ icon, label, detail, href, sans }: { icon: ReactNode; label: stri
     <span className="shrink-0 text-xs text-muted-foreground">{detail}</span>
     {href && <ExternalLink className="size-3 shrink-0 text-muted-foreground opacity-0 transition-opacity duration-(--motion-micro) group-hover:opacity-100" />}
   </>
-  const classes = 'group flex w-full items-center gap-2.5 border-b py-2.5'
+  const classes = 'group flex w-full items-center gap-2.5 py-2.5'
   return href ? <a href={href} target="_blank" rel="noreferrer" className={`${classes} hover:bg-hover`}>{body}</a> : <div className={classes}>{body}</div>
 }
 
@@ -294,12 +288,16 @@ const edgeStroke = (pages: number) => Math.min(6, 1 + 0.65 * Math.log2(Math.max(
  * Hover for a node's numbers; click an address, account or page to open it.
  */
 function PersonGraph({ show }: { show: RolodexShow }) {
-  const shown = useMemo(() => personGraph(show), [show])
+  // Room for a handful of each kind, and fewer on a phone, where the drawing is as wide as
+  // the screen and its type must stay a size that can be read. The lists under it have every one.
+  const narrow = useIsMobile()
+  const { shown, left } = useMemo(() => { const most = strongest(show, narrow ? 4 : 8); return { shown: personGraph(most.show), left: most.left } }, [show, narrow])
   const frameRef = useRef<HTMLDivElement>(null)
   const [hover, setHover] = useState<{ id: string; x: number; y: number; flip: boolean } | null>(null)
   const openable = shown.nodes.some(node => node.kind === 'identifier')
 
-  const W = 600
+  // Drawn in units that come out near a pixel each, at either width.
+  const W = narrow ? 360 : 600
   const H = 300
   const coords = useMemo(() => {
     const map = new Map<string, { x: number; y: number }>()
@@ -308,8 +306,21 @@ function PersonGraph({ show }: { show: RolodexShow }) {
       map.set(node.id, { x: W / 2 + (p.x / 1.55) * (W / 2 - 48), y: H / 2 - p.y * 92 })
     }
     return map
-  }, [shown])
+  }, [shown, W])
   const nodes = useMemo(() => new Map(shown.nodes.map(node => [node.id, node])), [shown])
+  // Neighbours in a row take turns at up to three heights, so a label has that many nodes'
+  // width to itself, and is cut to what fits there.
+  const labels = useMemo(() => {
+    const fit = new Map<string, { lift: number; chars: number }>()
+    for (const kind of ['appearance', 'identifier']) {
+      const row = shown.nodes.filter(node => node.kind === kind).sort((a, b) => (coords.get(a.id)?.x ?? 0) - (coords.get(b.id)?.x ?? 0))
+      const levels = row.length > 6 ? 3 : row.length > 3 ? 2 : 1
+      const spacing = row.length > 1 ? ((coords.get(row.at(-1)!.id)?.x ?? 0) - (coords.get(row[0].id)?.x ?? 0)) / (row.length - 1) : W
+      const chars = Math.max(8, Math.min(22, Math.floor(spacing * levels / 6.8)))
+      row.forEach((node, i) => fit.set(node.id, { lift: (i % levels) * 14, chars }))
+    }
+    return fit
+  }, [shown, coords, W])
   const lit = useMemo(() => {
     if (!hover) return null
     const set = new Set<string>([hover.id])
@@ -349,8 +360,9 @@ function PersonGraph({ show }: { show: RolodexShow }) {
           const dim = lit !== null && !lit.has(node.id)
           const isId = node.kind === 'identifier'
           const label = nodeLabel(node)
-          const short = label.length > 22 ? `${label.slice(0, 21)}…` : label
-          const labelY = node.kind === 'appearance' ? pos.y - r - 8 : pos.y + r + 15
+          const { lift, chars } = labels.get(node.id) ?? { lift: 0, chars: 22 }
+          const short = label.length > chars ? `${label.slice(0, chars - 1)}…` : label
+          const labelY = node.kind === 'appearance' ? pos.y - r - 8 - lift : pos.y + r + 15 + lift
           return <g key={node.id} opacity={dim ? 0.3 : 1} className={isId ? 'cursor-pointer' : 'cursor-default'}
             onMouseEnter={event => onEnter(node.id, event)} onMouseMove={event => onEnter(node.id, event)}
             onClick={() => { if (isId) window.open(node.url, '_blank', 'noreferrer') }}>
@@ -374,7 +386,7 @@ function PersonGraph({ show }: { show: RolodexShow }) {
         {openable && <span className="inline-flex items-center gap-1.5"><span className="size-3 rounded-full bg-stone" />Address, account, page about them</span>}
         <span className="inline-flex items-center gap-1.5"><span className="h-0.5 w-5 rounded-full bg-rule" /><span className="h-1 w-5 rounded-full bg-rule" />How often it names them</span>
       </span>
-      <span className="hidden sm:block">{openable ? 'Hover a node for its numbers · click an address, account or page to open it' : 'Hover a node for its numbers'}</span>
+      {(left.sources > 0 || left.identifiers > 0) && <span>The strongest of each are drawn. {[left.sources && plural(left.sources, 'more source'), left.identifiers && plural(left.identifiers, 'more link')].filter(Boolean).join(' and ')} below.</span>}
     </figcaption>
   </figure>
 }

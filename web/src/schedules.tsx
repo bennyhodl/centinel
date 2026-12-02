@@ -43,7 +43,7 @@ function Schedule({ row, laneHeld, automatic, onEdit }: { row: ScheduleRow; lane
   const error = enable.error ?? remove.error ?? run.error
   const busy = enable.isPending || remove.isPending || run.isPending
   const [state, dot] = status.running ? ['Collecting', 'bg-flame'] : !status.enabled ? ['Paused', 'bg-stone'] : automatic ? ['Active', 'bg-moss'] : ['Saved', 'bg-stone']
-  return <article className="rounded-lg border">
+  return <article className="rounded-xl bg-muted/50">
     <div className="flex min-h-13 flex-wrap items-center gap-x-3 gap-y-2 px-4 py-2">
       <h2 className="text-sm font-semibold">{schedule.id}</h2>
       <span className="inline-flex items-center gap-1.5 text-xs text-muted-foreground"><span className={`size-1.5 rounded-full ${dot}`} />{state}</span>
@@ -58,14 +58,14 @@ function Schedule({ row, laneHeld, automatic, onEdit }: { row: ScheduleRow; lane
           </>}
       </span>
     </div>
-    <dl className="grid grid-cols-[72px_minmax(0,1fr)] gap-x-4 gap-y-2.5 border-t px-4 py-3.5 text-[13px] [&_dt]:text-muted-foreground">
+    <dl className="grid grid-cols-[72px_minmax(0,1fr)] gap-x-4 gap-y-2.5 px-4 pt-1 pb-4 text-[13px] [&_dt]:text-muted-foreground">
       <dt>When</dt><dd><code className="font-mono">{schedule.cron}</code><span className="ml-2 text-muted-foreground">{status.tz}</span></dd>
       <dt>Sources</dt><dd className="truncate" title={schedule.sources?.join(', ')}>{schedule.sources?.length ? sourcesPhrase(schedule.sources) : 'Every enabled source'}</dd>
       <dt>{status.enabled && automatic ? 'Next' : 'Would fire'}</dt><dd className="flex flex-wrap gap-x-4 gap-y-1 tabular-nums">{next.map((time, i) => <time key={time} dateTime={time} className={i ? 'text-muted-foreground' : ''}>{fireTime(time, status.tz)}</time>)}</dd>
       <dt>Last</dt><dd>{status.last_outcome ?? 'Never run'}{status.last_fire && <span className="text-muted-foreground"> · {fireTime(status.last_fire, status.tz)}</span>}</dd>
     </dl>
-    {status.problem && <p className="border-t px-4 py-3 text-[13px] text-destructive">{status.problem}</p>}
-    {error && <div className="border-t px-4"><ErrorBox error={error} /></div>}
+    {status.problem && <p className="px-4 py-3 text-[13px] text-destructive">{status.problem}</p>}
+    {error && <div className="px-4"><ErrorBox error={error} /></div>}
   </article>
 }
 

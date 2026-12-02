@@ -121,7 +121,7 @@ export function RouteError({ error }: ErrorComponentProps) {
   const { reset } = useQueryErrorResetBoundary()
   useEffect(() => { reset() }, [reset])
   return <div className="grid max-w-xl gap-4 py-10">
-    <h1 className="font-serif text-[40px] leading-[44px]">This page could not load</h1>
+    <h1 className="text-xl leading-7 font-semibold tracking-[-0.015em]">This page could not load</h1>
     <p className="text-sm leading-relaxed text-muted-foreground">{error instanceof Error ? error.message : String(error)}</p>
     <Button className="w-fit" onClick={() => { reset(); void router.invalidate() }}><RotateCcw />Try again</Button>
   </div>

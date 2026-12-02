@@ -7,10 +7,10 @@ import { api, type InvestigationReport, type NewSource, type RequestRecord } fro
 import { AddSource } from './add-source'
 import { HostIcon } from './host-icon'
 import { useJobs } from './jobs'
-import { bytes, clock, plural } from './format'
+import { bytes, moment, plural } from './format'
 import { agentReport, frontPage, glanceOf, hostOf, pathOf, summaryOf, timelineOf, typeOf, verdictOf, type Decisions, type Entry, type Verdict } from './investigate-logic'
 import { queries } from './queries'
-import { BackToSources, ErrorBox, SectionRule, Spinner } from './ui'
+import { BackToSources, ErrorBox, SectionHead, Spinner } from './ui'
 import { Button } from '@/components/ui/button'
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { Field, FieldDescription, FieldLabel } from '@/components/ui/field'
@@ -82,14 +82,14 @@ function Working({ message }: { message: string }) {
 
 /** The title and the line under it. The host is the title, in the face every page title wears. */
 function Header({ address, subtitle, children }: { address: string; subtitle: ReactNode; children?: ReactNode }) {
-  return <header className="mb-7 flex flex-col justify-between gap-6 sm:flex-row sm:items-end">
+  return <header className="mb-7 flex flex-wrap items-end justify-between gap-x-6 gap-y-4">
     <div className="min-w-0">
       <BackToSources />
-      <div className="flex items-center gap-3">
-        <HostIcon host={hostOf(address)} size={28} />
-        <h1 className="font-serif text-[40px] leading-[44px] tracking-[-0.01em] wrap-anywhere">{hostOf(address)}</h1>
+      <div className="flex items-center gap-2.5">
+        <HostIcon host={hostOf(address)} size={22} />
+        <h1 className="text-xl leading-7 font-semibold tracking-[-0.015em] wrap-anywhere">{hostOf(address)}</h1>
       </div>
-      <p className="mt-2 text-sm text-muted-foreground wrap-anywhere">{subtitle}</p>
+      <p className="mt-1 text-[13px] text-muted-foreground wrap-anywhere">{subtitle}</p>
     </div>
     {children}
   </header>
@@ -102,8 +102,8 @@ function Result({ report, id, onAdd }: { report: InvestigationReport; id: string
   const [copied, setCopied] = useState(false)
   const copy = () => navigator.clipboard.writeText(agentReport(report, id)).then(() => { setCopied(true); setTimeout(() => setCopied(false), 1500) })
   return <>
-    <Header address={report.address} subtitle={`Investigated ${report.address} at ${clock(report.started_at)} · ${plural(requests, 'request')} in ${seconds.toFixed(1)} s · nothing was stored`}>
-      <div className="flex shrink-0 items-center gap-2">
+    <Header address={report.address} subtitle={`Investigated ${moment(report.started_at)} · ${plural(requests, 'request')} in ${seconds.toFixed(1)} s · nothing was stored`}>
+      <div className="flex flex-wrap items-center gap-2">
         {promote
           ? <Button variant="outline" onClick={() => onAdd({ id: promote.id, site: promote.site, strategy: promote.strategy })}><Plus />Add as {promote.id}</Button>
           : <Button variant="outline" onClick={() => onAdd({ id: '', site: report.address })}><Plus />Add anyway</Button>}
@@ -155,13 +155,13 @@ function Timeline({ entries, tone }: { entries: Entry[]; tone: Verdict['tone'] }
 function RequestRow({ entry, tone }: { entry: Extract<Entry, { type: 'request' }>; tone: Verdict['tone'] }) {
   const { record } = entry
   const meant = [typeOf(record.content_type), record.bytes || record.content_type ? bytes(record.bytes) : undefined, `${record.elapsed_ms} ms`].filter(Boolean).join(' · ')
-  return <div className={cn('flex gap-4 px-5 py-3', entry.restsOn && restsOnStyle[tone])}>
-    <span className="w-12 shrink-0 font-mono text-xs leading-[22px] text-muted-foreground">+{entry.offset.toFixed(2)}</span>
+  return <div className={cn('flex gap-3 px-4 py-3 sm:gap-4 sm:px-5', entry.restsOn && restsOnStyle[tone])}>
+    <span className="w-10 shrink-0 font-mono text-xs leading-[22px] text-muted-foreground sm:w-12">+{entry.offset.toFixed(2)}</span>
     <div className="flex min-w-0 flex-1 flex-col gap-1">
       <div className="flex items-center gap-2.5">
         <StatusChip record={record} />
         <a href={record.url} target="_blank" rel="noreferrer" className="min-w-0 flex-1 truncate font-mono text-[13px] hover:underline" title={record.url}>{record.method} {pathOf(record.url)}</a>
-        <span className="shrink-0 font-mono text-xs text-muted-foreground">{meant}</span>
+        <span className="shrink-0 font-mono text-xs text-muted-foreground max-sm:hidden">{meant}</span>
       </div>
       {entry.note && <p className={cn('text-[13px] leading-[19px]', entry.restsOn ? 'font-medium' : 'text-ink-soft', entry.restsOn && toneInk[tone])}>{entry.note}</p>}
     </div>
@@ -173,24 +173,27 @@ function StatusChip({ record }: { record: RequestRecord }) {
   return <span className={cn('inline-flex h-[22px] items-center rounded-[5px] px-[7px] font-mono text-xs font-semibold', bad ? 'bg-destructive-soft text-destructive' : 'bg-track')}>{record.status ?? '—'}</span>
 }
 
-/** Each method's decision, at the point the recognisers ran: a ruled box per method, so a refusal reads as plainly as a yes. */
+/**
+ * Each method's decision, at the point the recognisers ran. A method that recognised the
+ * address gets a box of its own, with its evidence. The ones that did not are named in one
+ * line: there are a dozen and a half of them, and each says the same thing.
+ */
 function DecisionRows({ decisions }: { decisions: Decisions }) {
-  return <div className="grid gap-2 px-5 pt-0.5 pb-2.5 pl-[84px]">
-    {decisions.recognised.map(hit => <div key={hit.strategy} className="grid gap-1.5 rounded-md bg-background px-3 py-2 shadow-[inset_0_0_0_1px_var(--rule)]">
-      <div className="flex items-center gap-2.5">
+  return <div className="grid gap-2 px-4 pt-0.5 pb-2.5 sm:pr-5 sm:pl-[84px]">
+    {decisions.recognised.map(hit => <div key={hit.strategy} className="grid gap-1.5 rounded-lg bg-background px-3 py-2">
+      <div className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5">
         <Check className="size-3 shrink-0 text-moss" strokeWidth={2.6} />
-        <span className="w-[120px] shrink-0 font-mono text-xs">{hit.strategy}</span>
-        <span className="min-w-0 flex-1 text-[13px] text-muted-foreground">{hit.keyedOn} · {hit.kind}{hit.best ? ' · would run' : ''}</span>
+        <span className="shrink-0 font-mono text-xs font-medium">{hit.strategy}</span>
+        <span className="min-w-0 text-[13px] text-muted-foreground">{hit.keyedOn} · {hit.kind}{hit.best ? ' · would run' : ''}</span>
       </div>
       {hit.evidence.length > 0 && <ul className="grid gap-0.5 pl-[22px] text-[13px]">
         {hit.evidence.map((note, i) => <li key={i} className={note.mark === 'warn' ? 'text-flame-ink' : note.mark === 'bad' ? 'text-destructive' : 'text-ink-soft'}><span className="font-mono text-xs text-muted-foreground">{note.label}</span> {note.detail}</li>)}
       </ul>}
     </div>)}
-    {decisions.declined.map(name => <div key={name} className="flex items-center gap-2.5 rounded-md bg-background px-3 py-2 shadow-[inset_0_0_0_1px_var(--rule)]">
-      <X className="size-3 shrink-0 text-destructive" strokeWidth={2.6} />
-      <span className="w-[120px] shrink-0 font-mono text-xs">{name}</span>
-      <span className="min-w-0 flex-1 text-[13px] text-muted-foreground">did not recognise it</span>
-    </div>)}
+    {decisions.declined.length > 0 && <p className="flex items-start gap-2.5 px-3 text-[13px] leading-5 text-muted-foreground">
+      <X className="mt-1 size-3 shrink-0 text-destructive" strokeWidth={2.6} />
+      <span>{decisions.declined.length === 1 ? 'One method' : `${decisions.declined.length} methods`} did not recognise it: <span className="font-mono text-xs">{decisions.declined.join(', ')}</span></span>
+    </p>}
   </div>
 }
 
@@ -199,9 +202,9 @@ function DecisionRows({ decisions }: { decisions: Decisions }) {
 function Glance({ report }: { report: InvestigationReport }) {
   const rows = glanceOf(report)
   return <section>
-    <SectionRule>At a glance</SectionRule>
+    <SectionHead>At a glance</SectionHead>
     {report.investigate.error && <ErrorBox error={new Error(report.investigate.error)} />}
-    {rows.map(row => <div key={row.label} className="flex justify-between gap-3 border-b py-2.5 text-[13px]">
+    {rows.map(row => <div key={row.label} className="flex justify-between gap-3 py-2.5 text-[13px]">
       <span className="text-muted-foreground">{row.label}</span>
       <span className={cn('text-right', row.tone === 'bad' && 'font-semibold text-destructive')}>{row.value}</span>
     </div>)}
@@ -212,7 +215,7 @@ function FrontPage({ report }: { report: InvestigationReport }) {
   const doc = frontPage(report)
   const findings = [...(doc?.verdict?.findings ?? []), ...(doc?.notes ?? [])]
   return <section className="grid gap-2.5">
-    <SectionRule aside={doc && <a href={doc.address} target="_blank" rel="noreferrer" className="font-semibold text-foreground hover:underline">Open</a>}>The front page, as extracted</SectionRule>
+    <SectionHead aside={doc && <a href={doc.address} target="_blank" rel="noreferrer" className="font-semibold text-foreground hover:underline">Open</a>}>The front page, as extracted</SectionHead>
     {report.check.error && <ErrorBox error={new Error(report.check.error)} />}
     {doc?.preview && <pre className="max-h-72 overflow-auto rounded-lg bg-muted px-3.5 py-3 font-mono text-[11px] leading-[17px] whitespace-pre-wrap text-ink-soft">{doc.preview}</pre>}
     {doc && !doc.preview && <p className="text-[13px] text-muted-foreground">{doc.unextractable ?? 'No text came out of it.'}</p>}
@@ -248,11 +251,11 @@ export function InvestigateSkeleton({ address = '', status }: { address?: string
       </div>
       <aside className="grid gap-6">
         <section>
-          <SectionRule>At a glance</SectionRule>
-          {['Recognised by', 'A crawl would find', 'Text on the front page', 'robots.txt', 'Links off-site'].map(label => <div key={label} className="flex justify-between gap-3 border-b py-2.5 text-[13px]"><span className="text-muted-foreground">{label}</span><span><Skeleton mask="4,260+ addresses" /></span></div>)}
+          <SectionHead>At a glance</SectionHead>
+          {['Recognised by', 'A crawl would find', 'Text on the front page', 'robots.txt', 'Links off-site'].map(label => <div key={label} className="flex justify-between gap-3 py-2.5 text-[13px]"><span className="text-muted-foreground">{label}</span><span><Skeleton mask="4,260+ addresses" /></span></div>)}
         </section>
         <section className="grid gap-2.5">
-          <SectionRule>The front page, as extracted</SectionRule>
+          <SectionHead>The front page, as extracted</SectionHead>
           <Skeleton className="h-40 rounded-lg" />
         </section>
       </aside>

@@ -157,7 +157,7 @@ function ShareBar({ label, segments, metric, aside }: { label: string; segments:
 
 function ModelTable({ models, metric, colors, peak, onOpen }: { models: ModelTotals[]; metric: Metric; colors: Map<string, string>; peak: number; onOpen: (model: string) => void }) {
   return <table className="w-full text-sm">
-    <thead><tr className="border-b border-border text-right text-xs text-muted-foreground">
+    <thead><tr className="text-right text-xs text-muted-foreground">
       <th className="py-2 pr-3 text-left font-normal">#</th><th className="w-full py-2 text-left font-normal">Model</th>
       <th className="py-2 pl-6 font-normal">Cost</th><th className="hidden py-2 pl-6 font-normal sm:table-cell">Share</th><th className="py-2 pl-6 font-normal">Tokens</th>
     </tr></thead>
@@ -167,7 +167,7 @@ function ModelTable({ models, metric, colors, peak, onOpen }: { models: ModelTot
           const value = metric === 'cost' ? model.costUsd : model.tokens
           const unknown = isUnpriced(model)
           const share = metric === 'tokens' ? model.tokenShare : unknown ? null : model.costShare
-          return <tr key={model.model} className="relative border-b border-border/50 text-right whitespace-nowrap text-muted-foreground tabular-nums hover:bg-hover has-focus-visible:bg-hover">
+          return <tr key={model.model} className="relative text-right whitespace-nowrap text-muted-foreground tabular-nums hover:bg-hover has-focus-visible:bg-hover">
             <td className="py-2.5 pr-3 text-left text-xs">{i + 1}</td>
             <td className="py-2.5 text-left whitespace-normal">
               {/* The overlay makes the whole row open the model. */}
@@ -188,14 +188,14 @@ function PeriodTable({ merged, models, span }: { merged: Merged; models: ModelTo
   const width = `${60 / (models.length + 2)}%`
   return <table className="w-full table-fixed text-sm">
     <colgroup><col className="w-2/5" />{models.map(m => <col key={m.model} style={{ width }} />)}<col style={{ width }} /><col style={{ width }} /></colgroup>
-    <thead><tr className="border-b border-border text-left text-xs text-muted-foreground">
+    <thead><tr className="text-left text-xs text-muted-foreground">
       <th className="py-2 font-normal">{span.resolution === 'hour' ? 'Hour' : 'Day'}</th>
       {models.map(m => <th key={m.model} className="truncate py-2 text-right font-normal" title={m.model}>{modelLabel(m.model)}</th>)}
       <th className="py-2 text-right font-normal">Total</th><th className="py-2 text-right font-normal">Tokens</th>
     </tr></thead>
     <tbody>
       {!rows.length ? <tr><td colSpan={models.length + 3} className="py-6 text-center text-muted-foreground">No activity in this window.</td></tr>
-        : rows.map(period => <tr key={period.period} className="border-b border-border/50 hover:bg-hover">
+        : rows.map(period => <tr key={period.period} className="hover:bg-hover">
           <td className="py-2">{span.resolution === 'hour' ? new Date(period.period).toLocaleString('en-US', { month: 'short', day: 'numeric', hour: 'numeric' }) : new Date(`${period.period}T12:00:00`).toLocaleDateString('en-US', { month: 'short', day: 'numeric', weekday: 'short' })}</td>
           {models.map(m => <td key={m.model} className="py-2 text-right text-muted-foreground tabular-nums">{formatUsd(period.byModel.get(m.model)?.costUsd ?? 0)}</td>)}
           <td className="py-2 text-right tabular-nums">{formatUsd(period.costUsd)}</td>

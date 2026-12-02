@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { getRouteApi, Link, useNavigate } from '@tanstack/react-router'
-import { Ban, ExternalLink, Search, Undo2 } from 'lucide-react'
+import { Ban, ExternalLink, Search, Undo2, X } from 'lucide-react'
 import Graph from 'graphology'
 import { api, originalUrl, type GraphEdge, type GraphFilter, type GraphNode, type GraphView } from './api'
 import type { Canvas } from './graph-canvas'
@@ -11,11 +11,9 @@ import { useInvestigate } from './investigate'
 import { queries } from './queries'
 import { useTheme } from './theme'
 import { compact, number, plural } from './format'
-import { ErrorBox, Hint, IconButton, SectionRule, Spinner } from './ui'
+import { ErrorBox, Hint, IconButton, SectionHead, Segmented, Spinner } from './ui'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
-import { Sheet, SheetContent, SheetDescription, SheetTitle } from '@/components/ui/sheet'
 import { Skeleton } from '@/components/ui/skeleton'
 
 const route = getRouteApi('/_workspace/graph')
@@ -45,7 +43,7 @@ export function paletteOf(): Palette {
 /**
  * Sources and the hosts their pages link to, drawn as a graph. Each edge is as thick as
  * the log of the pages carrying it. Hover an edge for its weight, a node for its card;
- * click a node and the drawer opens on it.
+ * click a node and its card opens beside it.
  */
 export function GraphPage() {
   const search = route.useSearch()
@@ -104,12 +102,9 @@ export function GraphPage() {
     <div className="pointer-events-none absolute inset-x-3 top-3 flex flex-wrap items-start justify-between gap-2">
       <div className="grid max-w-full justify-items-start gap-2 [&>*]:pointer-events-auto">
         <div className={`flex max-w-full flex-wrap items-center gap-x-3 gap-y-2 px-3.5 py-2 ${card}`}>
-          <span className="flex items-center gap-1.5"><h1 className="font-serif text-[22px] leading-8">Graph</h1><Hint>Which hosts this archive’s sources link to. Drag to move, scroll to zoom, hover an edge for its weight, and click a node for its card.</Hint></span>
+          <span className="flex items-center gap-1.5"><h1 className="text-lg leading-8 font-semibold tracking-[-0.015em]">Graph</h1><Hint>Which hosts this archive’s sources link to. Drag to move, scroll to zoom, hover an edge for its weight, and click a node for its card.</Hint></span>
           <NodeSearch nodes={view.data?.nodes ?? []} onPick={focus} />
-          <Select value={String(search.min)} onValueChange={value => setFilter({ min: Number(value) })}>
-            <SelectTrigger className="h-8 w-36 text-[13px]" aria-label="Fewest pages a link must come from"><SelectValue /></SelectTrigger>
-            <SelectContent>{minPagesOptions.map(option => <SelectItem key={option} value={String(option)}>{option}+ {option === 1 ? 'page' : 'pages'}</SelectItem>)}</SelectContent>
-          </Select>
+          <span className="flex items-center gap-2 text-xs text-muted-foreground"><Segmented small label="Fewest pages a link must come from" value={String(search.min)} onChange={value => setFilter({ min: Number(value) })} options={minPagesOptions.map(option => [String(option), `${option}+`])} />pages</span>
           <IconButton size="icon-sm" label={search.refused ? 'Refused hosts are hidden. Show them' : 'Hide refused hosts'} variant={search.refused ? 'default' : 'outline'} aria-pressed={search.refused} onClick={() => setFilter({ refused: !search.refused })}><Ban /></IconButton>
         </div>
         <span className={`max-w-full truncate px-3 py-1 text-xs text-muted-foreground ${card} !rounded-full`}>
@@ -131,7 +126,7 @@ export function GraphPage() {
 
     {view.data && !view.data.edges.length && <div className="pointer-events-none absolute inset-0 grid place-items-center">
       <div className={`pointer-events-auto grid max-w-sm justify-items-center gap-2 p-8 text-center ${card}`}>
-        <span className="font-serif text-2xl">{totals?.edges ? 'Nothing clears the floor' : 'Nothing links anywhere yet'}</span>
+        <span className="text-base font-semibold">{totals?.edges ? 'Nothing clears the floor' : 'Nothing links anywhere yet'}</span>
         <p className="text-sm text-muted-foreground">{totals?.edges ? 'Lower the page floor, or show refused hosts, to see the edges the filter hides.' : 'Edges come from each source’s crumb ledger. A source collected before the ledger existed has one once you record its crumbs on its page.'}</p>
       </div>
     </div>}
@@ -146,9 +141,9 @@ export function GraphSkeleton() {
     <div className="absolute inset-x-3 top-3 flex flex-wrap items-start justify-between gap-2">
       <div className="grid max-w-full justify-items-start gap-2">
         <div className={`flex max-w-full flex-wrap items-center gap-x-3 gap-y-2 px-3.5 py-2 ${card}`}>
-          <span className="font-serif text-[22px] leading-8">Graph</span>
+          <span className="text-lg leading-8 font-semibold tracking-[-0.015em]">Graph</span>
           <Input disabled placeholder="Find a source or host" className="h-8 w-56 max-w-full text-[13px]" />
-          <Skeleton className="h-8 w-36 rounded-md" />
+          <Skeleton className="h-8 w-56 rounded-lg" />
           <Button size="icon-sm" variant="outline" disabled aria-label="Hide refused hosts"><Ban /></Button>
         </div>
         <span className={`px-3 py-1 text-xs ${card} !rounded-full`}><Skeleton mask="16 sources · 461 of 2,847 hosts · 616 edges" /></span>
@@ -231,20 +226,25 @@ function HoverCard({ hover, nodes, edgeMap }: { hover: Hover; nodes: Map<string,
 }
 
 /**
- * One node's drawer: a host's card from the ledgers, or a source's from the graph it is
+ * One node's card: a host's from the ledgers, or a source's from the graph it is
  * already part of. The actions a crumb has elsewhere — investigate, refuse, allow — plus
  * the source's own page.
  */
 function NodeDrawer({ node, view, nodes, onClose, onFocus }: { node: GraphNode; view: GraphView; nodes: Map<string, GraphNode>; onClose: () => void; onFocus: (id: string) => void }) {
   const investigate = useInvestigate()
   const jump = (id: string) => { onClose(); onFocus(id) }
-  return <Sheet open onOpenChange={open => !open && onClose()}>
-    <SheetContent side="right" className="flex w-full flex-col gap-0 p-0 sm:max-w-[560px]">
-      {node.kind === 'host'
-        ? <HostCard node={node} view={view} nodes={nodes} onJump={jump} onInvestigate={() => investigate.mutate(`https://${node.host}/`)} investigating={investigate.isPending} error={investigate.error} />
-        : <SourceCard node={node} view={view} nodes={nodes} onJump={jump} />}
-    </SheetContent>
-  </Sheet>
+  // The card floats on the canvas beside the node it is about, so the graph stays in view and in reach. Escape puts it away.
+  useEffect(() => {
+    const onKey = (event: KeyboardEvent) => { if (event.key === 'Escape') onClose() }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [onClose])
+  return <aside aria-label={labelOf(node)} className="absolute inset-x-3 bottom-3 z-20 flex max-h-[70%] flex-col overflow-hidden rounded-xl bg-background shadow-[0_0_0_1px_var(--rule),0_12px_32px_rgba(26,23,18,0.14)] md:inset-y-3 md:right-3 md:left-auto md:max-h-none md:w-[400px]">
+    <IconButton label="Close" variant="ghost" size="icon-sm" className="absolute top-3 right-3 z-10 text-muted-foreground" onClick={onClose}><X /></IconButton>
+    {node.kind === 'host'
+      ? <HostCard node={node} view={view} nodes={nodes} onJump={jump} onInvestigate={() => investigate.mutate(`https://${node.host}/`)} investigating={investigate.isPending} error={investigate.error} />
+      : <SourceCard node={node} view={view} nodes={nodes} onJump={jump} />}
+  </aside>
 }
 
 function HostCard({ node, view, nodes, onJump, onInvestigate, investigating, error }: { node: Extract<GraphNode, { kind: 'host' }>; view: GraphView; nodes: Map<string, GraphNode>; onJump: (id: string) => void; onInvestigate: () => void; investigating: boolean; error: Error | null }) {
@@ -262,7 +262,7 @@ function HostCard({ node, view, nodes, onJump, onInvestigate, investigating, err
     <CardHeader eyebrow={`Host · ${standingLabel[standing]}`} tone={refused ? 'text-muted-foreground' : 'text-flame-ink'} icon={<HostIcon host={node.host} size={32} className="text-base" />} title={node.host} href={detail.data?.example}>
       {detail.data ? <>{plural(detail.data.pages, 'page')} · {plural(detail.data.links, 'link')} · {plural(detail.data.sources.length, 'source')}{detail.data.note ? ` · ${detail.data.note}` : ''}</> : <Skeleton mask="11,442 pages · 198,470 links · 3 sources" />}
     </CardHeader>
-    <div className="grid min-h-0 flex-1 content-start gap-7 overflow-y-auto px-6 py-5">
+    <div className="grid min-h-0 flex-1 content-start gap-6 overflow-y-auto px-5 py-3">
       <Section title="Linked from" aside={plural(linkedFrom.length, 'source')}>
         {linkedFrom.map(from => { const found = sourceNode(from.source); return <Row key={from.source} onClick={found ? () => onJump(found.id) : undefined} icon={<SourceIcon source={from.source} size={20} />} label={from.source} detail={`${plural(from.pages, 'page')} · ${plural(from.links, 'link')}`} /> })}
       </Section>
@@ -279,7 +279,7 @@ function HostCard({ node, view, nodes, onJump, onInvestigate, investigating, err
       {detail.error && <ErrorBox error={detail.error} />}
       {(refuse.error || allow.error || error) && <ErrorBox error={(refuse.error || allow.error || error) as Error} />}
     </div>
-    <div className="flex items-center gap-2 border-t px-6 py-4">
+    <div className="flex items-center gap-2 bg-muted/60 px-5 py-3">
       <span className="flex-1 text-[13px] text-muted-foreground">{refused ? 'Refused: no pass offers it again.' : standing === 'promoted' ? 'A source collects this host.' : 'Open: nothing has been decided.'}</span>
       {admin && (refused
         ? <Button variant="outline" disabled={allow.isPending} onClick={() => allow.mutate()}>{allow.isPending ? <Spinner /> : <Undo2 />}Allow</Button>
@@ -299,7 +299,7 @@ function SourceCard({ node, view, nodes, onJump }: { node: Extract<GraphNode, { 
     <CardHeader eyebrow={`Source · ${node.acquisition}${node.enabled ? '' : ' · disabled'}`} icon={<SourceIcon source={node.source} size={32} className="text-base" />} title={node.source} href={node.target}>
       {plural(node.addresses, 'address', 'addresses')} · links to {plural(out.length, 'host')} · linked from {plural(into.length, 'source')}
     </CardHeader>
-    <div className="grid min-h-0 flex-1 content-start gap-7 overflow-y-auto px-6 py-5">
+    <div className="grid min-h-0 flex-1 content-start gap-6 overflow-y-auto px-5 py-3">
       <Section title="Links to" aside={`${plural(out.length, 'host')} in view`}>
         {out.slice(0, shown).map(edge => { const other = nodes.get(edge.to); return <Row key={edge.to} onClick={() => onJump(edge.to)} icon={other ? <NodeIcon node={other} size={20} /> : undefined} label={name(edge.to)} detail={`${plural(edge.pages, 'page')} · ${plural(edge.links, 'link')}`} /> })}
         {out.length > shown && <More count={out.length - shown} noun="host" />}
@@ -310,7 +310,7 @@ function SourceCard({ node, view, nodes, onJump }: { node: Extract<GraphNode, { 
         {!into.length && <p className="py-2 text-sm text-muted-foreground">No other source in view links here.</p>}
       </Section>
     </div>
-    <div className="flex items-center gap-2 border-t px-6 py-4">
+    <div className="flex items-center gap-2 bg-muted/60 px-5 py-3">
       <span className="flex-1 text-[13px] text-muted-foreground">{node.host ?? node.target}</span>
       {admin && <Link to="/sources/$id" params={{ id: node.source }} className="inline-flex h-[34px] items-center gap-2 rounded-lg bg-foreground px-3.5 text-[13px] font-medium text-parchment">Open source</Link>}
     </div>
@@ -319,18 +319,18 @@ function SourceCard({ node, view, nodes, onJump }: { node: Extract<GraphNode, { 
 
 /** The top of a node's card: what it is, its mark and name, its numbers, and where it lives. */
 function CardHeader({ eyebrow, tone = 'text-muted-foreground', icon, title, href, children }: { eyebrow: string; tone?: string; icon: ReactNode; title: string; href?: string; children: ReactNode }) {
-  return <div className="grid gap-3.5 border-b px-6 pt-6 pb-5">
+  return <div className="grid gap-2 px-5 pt-5 pb-4 pr-12">
     <span className={`text-xs font-medium ${tone}`}>{eyebrow}</span>
-    <SheetTitle className="flex items-center gap-3 font-serif text-[30px] leading-8 font-normal">{icon}<span className="min-w-0 truncate">{title}</span></SheetTitle>
-    <SheetDescription className="text-[13px]">{children}</SheetDescription>
+    <h2 className="flex items-center gap-2.5 text-lg leading-7 font-semibold tracking-[-0.01em]">{icon}<span className="min-w-0 truncate">{title}</span></h2>
+    <p className="text-[13px] text-muted-foreground">{children}</p>
     {href && <a href={href} target="_blank" rel="noreferrer" className="inline-flex max-w-full items-center gap-1.5 truncate font-mono text-xs text-muted-foreground hover:underline"><ExternalLink className="size-3 shrink-0" />{href}</a>}
   </div>
 }
 
 function Section({ title, aside, children }: { title: string; aside?: ReactNode; children: ReactNode }) {
-  // `min-w-0`, or a long address in a row widens the section past the drawer and pushes
+  // `min-w-0`, or a long address in a row widens the section past the card and pushes
   // every row's count out of sight.
-  return <section className="grid min-w-0"><SectionRule aside={aside}>{title}</SectionRule>{children}</section>
+  return <section className="grid min-w-0"><SectionHead aside={aside}>{title}</SectionHead>{children}</section>
 }
 
 function Row({ icon, label, detail, mono, href, onClick }: { icon?: ReactNode; label: string; detail: string; mono?: boolean; href?: string; onClick?: () => void }) {
@@ -339,14 +339,14 @@ function Row({ icon, label, detail, mono, href, onClick }: { icon?: ReactNode; l
     <span className={`min-w-0 flex-1 truncate ${mono ? 'font-mono text-xs' : 'text-sm font-medium'}`} title={label}>{label}</span>
     <span className="shrink-0 text-xs text-muted-foreground">{detail}</span>
   </>
-  const classes = 'flex w-full items-center gap-2.5 border-b py-2 text-left'
+  const classes = 'flex w-full items-center gap-2.5 py-2 text-left'
   if (href) return <a href={href} target="_blank" rel="noreferrer" className={`${classes} hover:bg-hover`}>{body}</a>
   if (onClick) return <button type="button" onClick={onClick} className={`${classes} hover:bg-hover`}>{body}</button>
   return <div className={classes}>{body}</div>
 }
 
 function Rows() {
-  return <div aria-busy>{Array.from({ length: 3 }, (_, i) => <div key={i} className="flex items-center gap-2.5 border-b py-2"><span className="flex-1 font-mono text-xs"><Skeleton mask="/Civil/Records/Search" /></span><span className="text-xs"><Skeleton mask="412 pages" /></span></div>)}</div>
+  return <div aria-busy>{Array.from({ length: 3 }, (_, i) => <div key={i} className="flex items-center gap-2.5 py-2"><span className="flex-1 font-mono text-xs"><Skeleton mask="/Civil/Records/Search" /></span><span className="text-xs"><Skeleton mask="412 pages" /></span></div>)}</div>
 }
 
 function More({ count, noun }: { count: number; noun: string }) {

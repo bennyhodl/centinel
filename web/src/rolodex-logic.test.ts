@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 
 import type { RolodexShow } from './api'
 import { plural } from './format'
-import { howNamed, pageLabel, personGraph } from './rolodex-logic'
+import { howNamed, pageLabel, personGraph, strongest } from './rolodex-logic'
 
 const viera: RolodexShow = {
   action: 'show',
@@ -69,5 +69,24 @@ describe('how a source names them', () => {
   it('shortens a page about them to its host and last segment', () => {
     expect(pageLabel('https://www.tampa.gov/city-council/about-us/luis-viera')).toBe('tampa.gov/…/luis-viera')
     expect(pageLabel('not a url')).toBe('not a url')
+  })
+})
+
+describe('a name many sources mention', () => {
+  it('is drawn with only what names it most, and counts what it set aside', () => {
+    const everywhere: RolodexShow = {
+      ...viera,
+      sources: [{ source: 'quiet', linked: 1 }, { source: 'tampa', linked: 3, named: 38 }, { source: 'cttv', linked: 0, named: 3 }],
+    }
+    const { show, left } = strongest(everywhere, 2)
+    expect(show.sources.map(appearance => appearance.source)).toEqual(['tampa', 'cttv'])
+    // Three things their links point at: the two most pages carry stay, whatever kind they are.
+    expect(Object.keys(show.person?.links ?? {})).toEqual(['https://www.tampa.gov/city-council/about-us/luis-viera'])
+    expect(Object.keys(show.person?.emails ?? {})).toEqual(['lviera@tampagov.net'])
+    expect(show.person?.profiles).toEqual({})
+    expect(left).toEqual({ sources: 1, identifiers: 1 })
+  })
+  it('leaves a name few sources mention as it is', () => {
+    expect(strongest(viera)).toEqual({ show: viera, left: { sources: 0, identifiers: 0 } })
   })
 })

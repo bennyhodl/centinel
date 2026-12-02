@@ -26,6 +26,22 @@ export const percent = (done: number | undefined, total: number | undefined) => 
 export const sourcesPhrase = (names: string[]) => names.length > 2 ? `${number(names.length)} sources` : names.join(' and ')
 /** Bytes, in the unit that keeps the number short. */
 export const bytes = (n: number) => n < 1024 ? `${n} B` : n < 1024 * 1024 ? `${(n / 1024).toFixed(1)} KB` : `${(n / 1024 / 1024).toFixed(1)} MB`
+/**
+ * An instant the way a person would say it, on this reader's clock: the time alone when
+ * it was today, `Yesterday, 6:00 AM`, `Nov 22, 6:00 AM` earlier this year, and
+ * `Oct 12, 2025` before that. The exact instant is what `when` prints.
+ */
+export function moment(at: string | number, now: number = Date.now()): string {
+  const then = new Date(at)
+  if (Number.isNaN(then.getTime())) return String(at)
+  const today = new Date(now)
+  const time = then.toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' })
+  const days = Math.round((new Date(today.getFullYear(), today.getMonth(), today.getDate()).getTime() - new Date(then.getFullYear(), then.getMonth(), then.getDate()).getTime()) / 86_400_000)
+  if (days === 0) return time
+  if (days === 1) return `Yesterday, ${time}`
+  if (then.getFullYear() === today.getFullYear()) return `${then.toLocaleDateString('en-US', { month: 'short', day: 'numeric' })}, ${time}`
+  return then.toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' })
+}
 /** A server timestamp to the minute, as the server wrote it: `2026-10-13 12:00`. */
 export const when = (at: string) => at.slice(0, 16).replace('T', ' ')
 /** The local time of day, to the second, of an instant in ms or an ISO string. */

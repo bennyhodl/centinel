@@ -7,7 +7,7 @@ import { SourceIcon } from '../../host-icon'
 import { queries } from '../../queries'
 import { parseCsv } from '../../csv'
 import { number, tail, when } from '../../format'
-import { documentTransition, ErrorBox, IconButton, PageHeader, SectionRule, SEGMENT, SEGMENTS, shortSha } from '../../ui'
+import { documentTransition, ErrorBox, IconButton, PageHeader, SectionHead, SEGMENT, SEGMENTS, shortSha } from '../../ui'
 import { Button } from '@/components/ui/button'
 import { Skeleton } from '@/components/ui/skeleton'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
@@ -75,7 +75,7 @@ function Reader() {
         </div>
         <aside className="grid w-full shrink-0 content-start gap-4 xl:w-[240px]">
           <div className="grid gap-3">
-            <SectionRule>Provenance</SectionRule>
+            <SectionHead>Provenance</SectionHead>
             <Fact label="Collected">{when(read.observed_at)}</Fact>
             <Fact label="Text">{number(read.total_chars)} characters · {read.tool}</Fact>
             <Fact label="Blob"><span className="font-mono text-xs" title={read.blob_sha}>{shortSha(read.blob_sha)}…{read.blob_sha.slice(-4)}</span></Fact>
@@ -197,7 +197,7 @@ function CsvTable({ read }: { read: ReadReport }) {
 function ReaderSkeleton() {
   return <div aria-busy>
     <div className="mb-1.5 text-[13px] text-muted-foreground">Back</div>
-    <h1 className="font-serif text-[30px] leading-9"><Skeleton mask="Resolution 2025-418 Easement" /></h1>
+    <h1 className="text-xl leading-7 font-semibold tracking-[-0.015em]"><Skeleton mask="Resolution 2025-418 Easement" /></h1>
     <div className="mt-0.5 mb-6 text-[13px]"><Skeleton mask="PDF · tampa · www.tampa.gov/agendas/res-2025-418.pdf" /></div>
     <Skeleton className="mb-5 h-8 w-36 rounded-lg" />
     <div className="flex flex-col gap-6 xl:flex-row xl:items-start">

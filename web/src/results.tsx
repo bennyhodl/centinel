@@ -1,13 +1,11 @@
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
 import React, { useState } from 'react'
-import { ArrowDown, ArrowUp, ArrowUpDown, ChevronDown, ChevronLeft, ChevronRight, ExternalLink } from 'lucide-react'
+import { ArrowDown, ArrowUp, ArrowUpDown, ChevronDown, ExternalLink, X } from 'lucide-react'
 import type { Question, ResultOutcome, Run, RunDetailQuery, RunResult } from './api'
-import { Button } from '@/components/ui/button'
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { compact, number, seconds, tail } from './format'
 import { SourceIcon } from './host-icon'
 import { decisionOf, isChoice, optionScores, policyShort, sortKeys, tagsOf } from './policy'
-import { DecisionBadge, DocumentLink, Empty, ScoreBar } from './ui'
+import { DecisionBadge, DocumentLink, Empty, IconButton, Pager, ScoreBar } from './ui'
 
 const outcomeTabs: Array<{ value: ResultOutcome; label: string; count: (run: Run) => number }> = [
   { value: '', label: 'All', count: run => run.view?.scored ?? 0 },
@@ -21,8 +19,9 @@ const outcomeTabs: Array<{ value: ResultOutcome; label: string; count: (run: Run
 
 /**
  * One page of a run's results. The server filters and sorts, so a run over the whole
- * corpus never comes to the browser at once. Every column header sorts; the Sort
- * control also reaches each option of a choice. A row opens to show every probability.
+ * corpus never comes to the browser at once. Every column header sorts, and the option a
+ * choice landed on sorts by that option's probability when pressed. A row opens to show
+ * every probability.
  */
 export function ResultsSection({ run, questions, view, setView, loading }: {
   run: Run
@@ -47,27 +46,26 @@ export function ResultsSection({ run, questions, view, setView, loading }: {
   })
   const columns = 3 + questions.length
 
-  return <section className="grid gap-3">
-    <div className="flex flex-wrap items-center justify-between gap-3">
-      <div className="flex flex-wrap gap-1 [&_button]:inline-flex [&_button]:items-center [&_button]:gap-2 [&_button]:rounded-full [&_button]:border [&_button]:px-3 [&_button]:py-1 [&_button]:text-xs [&_button]:hover:bg-accent" role="tablist" aria-label="Filter by decision">
-        {outcomeTabs.map(tab => <button type="button" role="tab" aria-selected={view.outcome === tab.value} key={tab.label} className={`${view.outcome === tab.value ? 'bg-primary text-primary-foreground' : ''}`} onClick={() => setView({ ...view, outcome: tab.value, page: 1 })}>
-          {tab.label}<b>{number(tab.count(run))}</b>
-        </button>)}
-      </div>
-      <div className="flex items-center gap-2 text-xs text-muted-foreground">
-        <span>Sort</span>
-        <Select value={view.sort || 'none'} onValueChange={key => key === 'none' ? setView({ ...view, sort: '', direction: '', page: 1 }) : setView({ ...view, sort: key, direction: defaultDirection(key), page: 1 })}>
-          <SelectTrigger aria-label="Sort results by"><SelectValue /></SelectTrigger>
-          <SelectContent><SelectItem value="none">Order scored</SelectItem>{keys.map(([key, label]) => <SelectItem value={key} key={key}>{label}</SelectItem>)}</SelectContent>
-        </Select>
-        {view.sort && <Button size="sm" variant="secondary" onClick={() => setView({ ...view, direction: effectiveDirection(view) === 'asc' ? 'desc' : 'asc', page: 1 })}>{effectiveDirection(view) === 'asc' ? <><ArrowUp />Lowest first</> : <><ArrowDown />Highest first</>}</Button>}
-      </div>
+  // An order no column header names: one option of a choice. It says so, and how to leave it.
+  const optionSort = view.sort.includes(':') ? keys.find(([key]) => key === view.sort)?.[1] ?? view.sort : ''
+
+  return <section className="grid gap-2">
+    <div className="flex flex-wrap items-center gap-1" role="tablist" aria-label="Filter by decision">
+      {outcomeTabs.map(tab => !tab.value || tab.count(run) > 0 || view.outcome === tab.value ? <button type="button" role="tab" aria-selected={view.outcome === tab.value} key={tab.label} onClick={() => setView({ ...view, outcome: tab.value, page: 1 })}
+        className="inline-flex h-7 items-center gap-1.5 rounded-full px-3 text-xs text-muted-foreground hover:bg-muted hover:text-foreground aria-selected:bg-foreground aria-selected:text-background">
+        {tab.label}<span className="tabular-nums opacity-70">{number(tab.count(run))}</span>
+      </button> : null)}
+      {optionSort && <span className="ml-auto inline-flex h-7 items-center gap-1 rounded-full bg-flame-soft pr-1 pl-3 text-xs text-flame-ink">
+        Sorted by {optionSort}
+        <IconButton size="icon-xs" variant="ghost" label={effectiveDirection(view) === 'asc' ? 'Lowest first. Show highest first' : 'Highest first. Show lowest first'} onClick={() => setView({ ...view, direction: effectiveDirection(view) === 'asc' ? 'desc' : 'asc', page: 1 })}>{effectiveDirection(view) === 'asc' ? <ArrowUp /> : <ArrowDown />}</IconButton>
+        <IconButton size="icon-xs" variant="ghost" label="Back to the order they were scored in" onClick={() => setView({ ...view, sort: '', direction: '', page: 1 })}><X /></IconButton>
+      </span>}
     </div>
 
-    <div className={`overflow-x-auto overflow-auto rounded-lg border bg-card [&_table]:min-w-[640px] [&_th]:p-0 ${loading ? 'opacity-65' : ''}`}>
+    <div className={`-mx-3 overflow-x-auto [&_table]:min-w-[640px] [&_th]:p-0 [&_tr]:border-0 ${loading ? 'opacity-65' : ''}`}>
       <Table>
-        <TableHeader><TableRow>
-          <TableHead className="w-8 [&_svg]:size-4" aria-label="Open" />
+        <TableHeader><TableRow className="hover:bg-transparent">
+          <TableHead className="w-8" aria-label="Open" />
           <SortHeader label="Document" sortKey="resource" view={view} onSort={sortBy} />
           <SortHeader label="Decision" sortKey="decision" view={view} onSort={sortBy} />
           {questions.map(question => <SortHeader key={question.id} label={question.id} note={isChoice(question) ? ((question.options || []).some(option => option.action === 'exclude') ? 'winner · junk' : 'winner') : `≥ ${question.threshold.toFixed(2)}`} sortKey={question.id} view={view} onSort={sortBy} />)}
@@ -78,18 +76,18 @@ export function ResultsSection({ run, questions, view, setView, loading }: {
             const decision = decisionOf(result)
             const isOpen = open.has(key)
             return <React.Fragment key={key}>
-              <TableRow className={`cursor-pointer hover:bg-muted ${isOpen ? 'bg-muted' : ''}`} onClick={() => toggle(key)}>
-                <TableCell className="w-8 [&_svg]:size-4"><ChevronDown className={isOpen ? 'rotate-180' : ''} /></TableCell>
-                <TableCell className="min-w-36 max-w-96 [&_b]:block [&_b]:truncate [&_small]:block [&_small]:truncate [&_small]:text-xs [&_small]:text-muted-foreground">
+              <TableRow className={`cursor-pointer hover:bg-hover [&>td:first-child]:rounded-l-lg [&>td:last-child]:rounded-r-lg ${isOpen ? 'bg-hover' : ''}`} onClick={() => toggle(key)}>
+                <TableCell className="w-8 pl-3 text-muted-foreground [&_svg]:size-4"><ChevronDown className={`transition-transform ${isOpen ? 'rotate-180' : ''}`} /></TableCell>
+                <TableCell className="min-w-36 max-w-96 [&_b]:block [&_b]:truncate [&_b]:font-medium [&_small]:block [&_small]:truncate [&_small]:text-xs [&_small]:text-muted-foreground">
                   <b title={result.resource}>{tail(result.resource)}</b>
                   <small><SourceIcon source={result.source} size={12} className="mr-1 align-[-2px]" />{result.source}{result.sampled ? ` · sampled ${compact(result.sampled.sent_chars)} of ${compact(result.sampled.total_chars)} chars` : ''}{(result.attempts || 0) > 1 ? ` · ${result.attempts} requests` : ''}</small>
                 </TableCell>
-                <TableCell className="min-w-24"><DecisionBadge decision={decision} />{tagsOf(result).map(tag => <span className="ml-1 inline-flex rounded-full bg-secondary px-2 py-0.5 font-mono text-xs" key={tag}>{tag}</span>)}</TableCell>
+                <TableCell className="min-w-24"><DecisionBadge decision={decision} />{tagsOf(result).map(tag => <span className="ml-1 inline-flex rounded-full bg-secondary px-2 py-0.5 text-xs" key={tag}>{tag}</span>)}</TableCell>
                 {result.error
                   ? <TableCell className="max-w-96 truncate text-xs text-destructive" colSpan={questions.length}>{result.error}</TableCell>
-                  : questions.map(question => <TableCell key={question.id}><AnswerCell question={question} result={result} /></TableCell>)}
+                  : questions.map(question => <TableCell key={question.id}><AnswerCell question={question} result={result} onSort={sortBy} /></TableCell>)}
               </TableRow>
-              {isOpen && <TableRow className="bg-muted [&_td]:px-4 [&_td]:pb-4"><TableCell colSpan={columns}><ResultDetail result={result} questions={questions} /></TableCell></TableRow>}
+              {isOpen && <TableRow className="hover:bg-transparent [&_td]:px-3 [&_td]:pt-1 [&_td]:pb-4"><TableCell colSpan={columns}><ResultDetail result={result} questions={questions} /></TableCell></TableRow>}
             </React.Fragment>
           })}
         </TableBody>
@@ -97,7 +95,7 @@ export function ResultsSection({ run, questions, view, setView, loading }: {
       {!run.results.length && <Empty>{view.outcome ? 'No document has this decision.' : run.status === 'running' ? 'No answers yet.' : 'This run has no results.'}</Empty>}
     </div>
 
-    {pages > 1 && <div className="flex h-14 items-center justify-end gap-3 border-t px-4 text-xs"><Button variant="secondary" size="sm" disabled={view.page === 1} onClick={() => setView({ ...view, page: view.page - 1 })}><ChevronLeft />Previous</Button><span>Page {view.page} of {pages} · {number(total)} documents</span><Button variant="secondary" size="sm" disabled={view.page >= pages} onClick={() => setView({ ...view, page: view.page + 1 })}>Next<ChevronRight /></Button></div>}
+    {pages > 1 && <Pager page={view.page} pages={pages} onPage={page => setView({ ...view, page })} />}
   </section>
 }
 
@@ -109,8 +107,8 @@ function SortHeader({ label, note, sortKey, view, onSort }: { label: string; not
   const direction = effectiveDirection(view)
   const Icon = !active ? ArrowUpDown : direction === 'asc' ? ArrowUp : ArrowDown
   return <TableHead aria-sort={active ? (direction === 'asc' ? 'ascending' : 'descending') : 'none'}>
-    <button type="button" className={`flex w-full items-end justify-between gap-2 p-3 text-left text-xs font-medium [&_small]:block [&_small]:text-muted-foreground [&_svg]:size-3 ${active ? 'bg-parchment font-semibold text-foreground [&_svg]:text-flame-ink' : ''}`} onClick={() => onSort(sortKey)} title={`Sort by ${label}`}>
-      <span>{label}{note && <small>{note}</small>}</span><Icon />
+    <button type="button" className={`group/sort flex w-full items-center gap-1.5 px-2 py-2 text-left text-xs font-normal text-muted-foreground hover:text-foreground [&_svg]:size-3 ${active ? 'font-medium text-foreground' : ''}`} onClick={() => onSort(sortKey)} title={`Sort by ${label}${note ? ` (${note})` : ''}`}>
+      <span className="truncate">{label}</span><Icon className={active ? 'text-flame-ink' : 'opacity-0 group-hover/sort:opacity-100'} />
     </button>
   </TableHead>
 }
@@ -120,7 +118,7 @@ function toneOf(result: RunResult, question: Question) {
   return outcome?.excluded ? 'exclude' : outcome?.review ? 'review' : outcome?.tags?.length ? 'tag' : ''
 }
 
-function AnswerCell({ question, result }: { question: Question; result: RunResult }) {
+function AnswerCell({ question, result, onSort }: { question: Question; result: RunResult; onSort: (key: string) => void }) {
   const tone = toneOf(result, question)
   if (!isChoice(question)) {
     const score = result.answers[question.id]
@@ -131,11 +129,11 @@ function AnswerCell({ question, result }: { question: Question; result: RunResul
   if (!top) return <span className="text-muted-foreground">—</span>
   const option = question.options?.find(candidate => candidate.id === top)
   const score = result.answers[`${question.id}:${top}`] ?? 0
-  return <span className="inline-grid grid-cols-[auto_auto] gap-x-2 rounded bg-secondary px-2 py-1 [&_small]:col-span-full [&_small]:text-xs">
-    <span className="max-w-32 truncate font-mono text-xs font-medium">{top}</span>
-    <span className="font-mono text-xs text-muted-foreground">{score.toFixed(2)}</span>
+  return <button type="button" title={`Sort by how likely ${top} is`} onClick={event => { event.stopPropagation(); onSort(`${question.id}:${top}`) }} className="inline-grid grid-cols-[auto_auto] gap-x-2 rounded-md bg-secondary px-2 py-1 text-left hover:bg-track [&_small]:col-span-full [&_small]:text-xs">
+    <span className="max-w-32 truncate text-xs font-medium">{top}</span>
+    <span className="text-xs tabular-nums text-muted-foreground">{score.toFixed(2)}</span>
     {outcome?.exclusion != null && option?.action !== 'exclude' && outcome.exclusion >= 0.05 && <small>junk {outcome.exclusion.toFixed(2)}</small>}
-  </span>
+  </button>
 }
 
 function ResultDetail({ result, questions }: { result: RunResult; questions: Question[] }) {

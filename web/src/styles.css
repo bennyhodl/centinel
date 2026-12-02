@@ -27,7 +27,7 @@
     --rule: #EAE5DB;
     /* Quiet surfaces: a row under the pointer, the canvas, a progress track, and the
        stone grey of things that are there but not the point. */
-    --hover: #FBF9F4;
+    --hover: #F6F3EC;
     --canvas: #FBF8F1;
     --dot: #D8CFBD;
     --track: #EFE9DC;
@@ -102,7 +102,7 @@
     --flame-halo: #553718;
     --flame-faint: #6E4C27;
     --rule: #2C2620;
-    --hover: #26211B;
+    --hover: #25201A;
     --canvas: #1A1713;
     --dot: #3A332A;
     --track: #2C261F;
