@@ -30,8 +30,8 @@ Click a row to open the run.
 
 A run that is going shows live: how far it has got, how long it has taken and an estimate of
 what is left, the documents out to Jev with how long each has waited and which request of its
-chain it is on, and the latest answers as they land. It is the same run you can follow under
-**Working now** in the sidebar.
+chain it is on, and the latest answers as they land. It is the same run you can follow from
+the foot of the sidebar.
 
 When it stops, the same card gives the totals, and a run that failed shows its errors grouped
 by what Jev said.

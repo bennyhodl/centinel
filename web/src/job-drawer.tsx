@@ -3,8 +3,8 @@ import { Link } from '@tanstack/react-router'
 import { useMutation, useQuery } from '@tanstack/react-query'
 import { Square } from 'lucide-react'
 import { api, type JobEvent, type JobItem, type JobPart, type JobState, type RunResult } from './api'
-import { activeParts, jobTitle, partOver, partStage, succeeded } from './job-state'
-import { clock, number, seconds, tail } from './format'
+import { activeParts, jobScope, jobTitle, partOver, partStage, succeeded } from './job-state'
+import { clock, number, percent, seconds, tail } from './format'
 import { SourceIcon } from './host-icon'
 import { answerSummary } from './policy'
 import { queries } from './queries'
@@ -13,17 +13,18 @@ import { DocumentLink, IconButton, Spinner } from './ui'
 import { Button } from '@/components/ui/button'
 import { Sheet, SheetContent, SheetDescription, SheetTitle } from '@/components/ui/sheet'
 
-type Counted = Pick<JobState, 'done' | 'total' | 'outcome'>
+type Counted = Pick<JobState, 'done' | 'total'>
 
-const count = (job: Counted) => job.total ? `${number(job.done ?? 0)}/${number(job.total)}` : ''
+const count = (job: Counted) => job.total ? `${number(job.done ?? 0)} / ${number(job.total)}` : ''
 const apart = (job: JobState) => !job.step && !job.outcome && activeParts(job).length > 0
 const verdictTone: Record<JobItem['verdict'], string> = { ok: 'text-[#8FB58A]', warn: 'text-[#E8A65A]', missing: 'text-[#E8A65A]', fail: 'text-[#E57D6E]' }
 
 /**
- * One job as it happens, line by line, on the clock of the process running it: the stage it is in, the
- * item in hand, how far through its work list, and every page or document it finished,
- * failures in their own colour. A classifier run also reads its answers from the run, so
- * a scored line says what Jev decided.
+ * One job as it happens, on the clock of the process running it. The head says what it is
+ * and how far along; the log under it takes the rest of the drawer, line by line, failures
+ * in their own colour. A run over several sources lists the ones under way, and the rest
+ * on request. A classifier run also reads its answers from the run, so a scored line says
+ * what Jev decided.
  */
 export default function JobDrawer({ id, onClose }: { id: string; onClose: () => void }) {
   const job = useJobs().find(candidate => candidate.id === id)
@@ -46,71 +47,107 @@ export default function JobDrawer({ id, onClose }: { id: string; onClose: () => 
   useLayoutEffect(() => {
     if (log.current && following) log.current.scrollTop = log.current.scrollHeight
   }, [following, latest, detail.dataUpdatedAt])
+  const whole = job && !apart(job)
 
   return <Sheet open onOpenChange={open => !open && onClose()}>
     {/* The drawer takes the focus, not its first button: a ring on the first source read as that source being picked. */}
-    <SheetContent side="right" onOpenAutoFocus={event => { event.preventDefault(); (event.currentTarget as HTMLElement).focus() }} className="flex w-full flex-col gap-0 p-0 outline-none sm:max-w-[560px]">
-      <div className="grid gap-3.5 border-b px-6 pt-6 pb-5">
-        <span className={`inline-flex items-center gap-2 text-[11px] font-semibold uppercase tracking-[0.08em] ${running ? 'text-flame-ink' : job.outcome === 'failed' ? 'text-destructive' : 'text-muted-foreground'}`}>
-          {running && <span className="size-2 rounded-full bg-flame shadow-[0_0_0_4px_var(--flame-halo)]" />}
-          {running ? 'Working' : job.outcome} · {job ? seconds((job.finished_at ?? Date.now()) - job.started_at) : ''}
-        </span>
-        <SheetTitle className="font-serif text-[30px] leading-8 font-normal">{job ? jobTitle(job) : 'Job'}</SheetTitle>
-        <SheetDescription className="font-mono text-xs">{id}{job && ` · ${job.label}`}</SheetDescription>
-        {job && !apart(job) && <Bar job={job} />}
-        <div className="flex flex-wrap gap-6">
-          {job?.total != null && <Count value={`${number(job.done ?? 0)} / ${number(job.total)}`} label={job.message || 'done'} />}
+    <SheetContent side="right" onOpenAutoFocus={event => { event.preventDefault(); (event.currentTarget as HTMLElement).focus() }} className="flex w-full flex-col gap-0 p-0 outline-none sm:max-w-[540px]">
+      <div className="grid gap-4 px-5 pt-5 pb-4">
+        <div className="grid gap-1.5 pr-8">
+          <span className={`inline-flex items-center gap-2 text-xs font-medium ${running ? 'text-flame-ink' : job.outcome === 'failed' ? 'text-destructive' : 'text-muted-foreground'}`}>
+            {running && <span className="size-1.5 rounded-full bg-flame shadow-[0_0_0_3px_var(--flame-halo)]" />}
+            <span className="first-letter:uppercase">{running ? 'Working' : job.outcome}</span>
+            {job && <span className="font-normal text-muted-foreground">{seconds((job.finished_at ?? Date.now()) - job.started_at)}</span>}
+          </span>
+          <SheetTitle className="font-serif text-[26px] leading-8 font-normal">{job ? jobTitle(job) : 'Job'}</SheetTitle>
+          <SheetDescription className="truncate text-[13px]" title={job?.label}>{job ? jobScope(job) : id}</SheetDescription>
+        </div>
+        {whole && <div className="grid gap-1.5">
+          <Bar job={job} />
+          <div className="flex items-baseline justify-between gap-3 text-xs text-muted-foreground">
+            <span className="truncate">{job.total != null && <b className="font-mono font-medium text-foreground">{count(job)}</b>}{job.message && <> · {job.message}</>}</span>
+            <span className="shrink-0 font-mono">{percent(job.done, job.total)}</span>
+          </div>
+        </div>}
+        <div className="flex flex-wrap gap-x-5 gap-y-1 text-[13px]">
           {totals
             ? <>
-              <Count value={number(totals.kept)} label="kept" />
-              <Count value={number(totals.tagged)} label="tagged" tone="text-moss" />
-              <Count value={number(totals.review)} label="review" tone="text-flame-ink" />
-              <Count value={number(totals.excluded)} label="exclude" />
-              <Count value={number(totals.errors)} label="errors" tone="text-destructive" />
+              <Count value={totals.kept} label="kept" />
+              <Count value={totals.tagged} label="tagged" tone="bg-moss" />
+              <Count value={totals.review} label="to review" tone="bg-flame" />
+              <Count value={totals.excluded} label="excluded" />
+              <Count value={totals.errors} label="errors" tone="bg-destructive" />
             </>
             : <>
-              <Count value={number(job?.ok ?? 0)} label="ok" tone="text-moss" />
-              <Count value={number(job?.failed ?? 0)} label="failed" tone="text-destructive" />
+              <Count value={job?.ok ?? 0} label="ok" tone="bg-moss" />
+              <Count value={job?.failed ?? 0} label="failed" tone="bg-destructive" />
             </>}
         </div>
-        {job?.current && <div className="grid gap-0.5 text-xs"><span className="text-muted-foreground">In hand</span><span className="truncate font-mono" title={job.current}>{job.current}</span></div>}
         {job?.error && <p className="text-[13px] text-destructive">{job.error}</p>}
-        {parts.length > 0 && <ul className="-mx-2 grid max-h-56 gap-0.5 overflow-y-auto" aria-label="Sources in this run">
-          {parts.map(part => <li key={part.name}><PartRow part={part} selected={only === part.name} onSelect={() => setOnly(only === part.name ? undefined : part.name)} /></li>)}
-        </ul>}
       </div>
-      <div className="flex min-h-0 flex-1 flex-col bg-terminal py-3 font-mono text-xs leading-[22px]">
-        <div className="flex justify-between px-5 pb-2 font-sans text-[11px] text-[#B9AE98]"><span>Live log · {!running ? 'finished' : following ? 'following' : 'paused, scroll down to follow'}{only && <> · {only} only <button type="button" className="underline underline-offset-2 hover:text-terminal-ink" onClick={() => setOnly(undefined)}>show all</button></>}</span><span>{job?.step}</span></div>
+      {parts.length > 1 && <Parts parts={parts} only={only} onOnly={setOnly} />}
+      <div className="flex min-h-0 flex-1 flex-col bg-terminal pt-2.5 pb-3 font-mono text-xs leading-[22px]">
+        <div className="flex justify-between gap-3 px-5 pb-1.5 font-sans text-[11px] text-[#B9AE98]">
+          <span className="truncate">{!running ? 'Log' : following ? 'Live log' : 'Paused · scroll down to follow'}{only && <> · {only} <button type="button" className="underline underline-offset-2 hover:text-terminal-ink" onClick={() => setOnly(undefined)}>show all</button></>}</span>
+          <span className="shrink-0">{job?.step}</span>
+        </div>
         <div ref={log} onScroll={event => { const { scrollHeight, scrollTop, clientHeight } = event.currentTarget; setFollowing(scrollHeight - scrollTop - clientHeight < 24) }} className="min-h-0 flex-1 overflow-y-auto">
           {lines.map(line => <LogLine key={line.seq} line={line} part={parts.length > 1 && !only ? line.part : undefined} answer={line.type === 'item' ? answers.get(line.item.address) : undefined} questions={questions} />)}
           {!lines.length && <div className="px-5 text-[#B9AE98]">{!job ? 'This job is not running on this store.' : only ? `Nothing from ${only} in the latest lines.` : 'Waiting for the first event…'}</div>}
         </div>
       </div>
-      <div className="flex items-center gap-3 border-t px-6 py-4">
-        <span className="flex-1 text-[13px] text-muted-foreground">{run ? `${run.model} · ${number(run.questions.length)} questions` : job?.kind}</span>
+      <div className="flex items-center gap-2 border-t px-5 py-3">
+        <span className="min-w-0 flex-1 truncate font-mono text-[11px] text-muted-foreground" title={id}>{run ? `${run.model} · ${number(run.questions.length)} questions` : id}</span>
+        {classify && <Button asChild size="sm" variant="outline"><Link to="/runs" search={{ run: id, page: 1, outcome: '' }} onClick={onClose}>Open run</Link></Button>}
         {running && job?.stoppable && <StopJobButton key={job.id} id={job.id} />}
-        {classify && <Link to="/runs" search={{ run: id, page: 1, outcome: '' }} onClick={onClose} className="inline-flex h-[34px] items-center rounded-lg px-3.5 text-[13px] font-medium shadow-[inset_0_0_0_1px_var(--input)]">Open run</Link>}
       </div>
     </SheetContent>
   </Sheet>
 }
 
 /**
- * One source of a run over several: what it is doing, how far through, how its items
- * went, and the address it has in hand. A click shows its lines of the log alone.
+ * The sources of a run over several. The ones under way are what a reader came for, so
+ * they are what shows; the finished ones and the ones still waiting are a count until
+ * asked for. Picking a source shows its lines of the log alone.
+ */
+function Parts({ parts, only, onOnly }: { parts: JobPart[]; only?: string; onOnly: (name?: string) => void }) {
+  const active = parts.filter(part => part.step !== undefined && !partOver(part))
+  const failed = parts.filter(part => part.failed > 0)
+  const [show, setShow] = useState<'active' | 'failed' | 'all'>()
+  // Until the reader chooses: the sources under way, and nothing once none is.
+  const showing = show ?? (active.length ? 'active' : undefined)
+  const listed = showing === 'active' ? active : showing === 'failed' ? failed : showing === 'all' ? parts : []
+  const tab = (key: 'active' | 'failed' | 'all', label: string, n: number) => n > 0 && <button type="button" aria-pressed={showing === key} onClick={() => setShow(showing === key && key !== 'active' ? 'active' : key)}
+    className={`inline-flex h-6 items-center gap-1.5 rounded-full px-2.5 text-xs ${showing === key ? 'bg-foreground text-background' : 'text-muted-foreground hover:bg-muted hover:text-foreground'}`}>{label}<span className="tabular-nums opacity-70">{number(n)}</span></button>
+  return <div className="grid gap-1 border-t px-3 py-2.5">
+    <div className="flex items-center gap-1 px-2">
+      <span className="mr-auto text-xs font-medium text-muted-foreground">Sources</span>
+      {tab('active', 'Active', active.length)}
+      {tab('failed', 'With failures', failed.length)}
+      {tab('all', 'All', parts.length)}
+    </div>
+    {listed.length > 0 && <ul className="grid max-h-52 gap-px overflow-y-auto" aria-label="Sources in this run">
+      {listed.map(part => <li key={part.name}><PartRow part={part} selected={only === part.name} onSelect={() => onOnly(only === part.name ? undefined : part.name)} /></li>)}
+    </ul>}
+  </div>
+}
+
+/**
+ * One source of a run over several: what it is doing, how far through, and how its items
+ * went. A click shows its lines of the log alone.
  */
 function PartRow({ part, selected, onSelect }: { part: JobPart; selected: boolean; onSelect: () => void }) {
   const over = partOver(part)
-  return <button type="button" aria-pressed={selected} onClick={onSelect} className={`grid w-full gap-1 rounded-md px-2 py-1.5 text-left hover:bg-hover ${selected ? 'bg-muted shadow-[inset_0_0_0_1px_var(--rule)]' : ''}`}>
+  const waiting = part.step === undefined
+  return <button type="button" aria-pressed={selected} title={part.current} onClick={onSelect} className={`grid w-full gap-1.5 rounded-md px-2 py-1.5 text-left hover:bg-hover ${selected ? 'bg-muted' : ''}`}>
     <span className="flex items-center gap-2 text-[13px]">
-      <SourceIcon source={part.name} size={14} />
-      <span className="min-w-0 flex-1 truncate font-medium">{part.name}</span>
-      <span className={`shrink-0 text-xs ${over ? 'text-muted-foreground' : 'text-flame-ink'}`}>{partStage(part)}</span>
-      <span className="w-20 shrink-0 text-right font-mono text-xs text-muted-foreground">{count(part) || `${number(part.ok)} ok`}</span>
-      {part.failed > 0 && <span className="shrink-0 font-mono text-xs text-destructive">{number(part.failed)} failed</span>}
+      <SourceIcon source={part.name} size={16} />
+      <span className={`min-w-0 flex-1 truncate font-medium ${over || waiting ? 'text-muted-foreground' : ''}`}>{part.name}</span>
+      {part.failed > 0 && <span className="shrink-0 font-mono text-[11px] text-destructive">{number(part.failed)} failed</span>}
+      <span className="shrink-0 font-mono text-[11px] text-muted-foreground">{count(part) || (part.ok ? number(part.ok) : '')}</span>
+      <span className={`w-[4.5rem] shrink-0 text-right text-xs ${over || waiting ? 'text-muted-foreground' : 'text-flame-ink'}`}>{partStage(part)}</span>
     </span>
-    {!over && <Bar job={part} thin />}
-    {part.current && <span className="truncate font-mono text-[11px] text-muted-foreground" title={part.current}>{tail(part.current)}</span>}
+    {!over && !waiting && <Bar job={part} thin />}
   </button>
 }
 
@@ -160,6 +197,10 @@ export function LogLine({ line, part, answer, questions = [] }: {
   }
 }
 
-function Count({ value, label, tone = '' }: { value: string; label: string; tone?: string }) {
-  return <span className="grid gap-0.5"><b className={`text-lg leading-[22px] font-semibold ${tone}`}>{value}</b><span className="max-w-40 truncate text-xs text-muted-foreground">{label}</span></span>
+/** One tally of the head: a number and the word for it, with a dot when the word has a colour. */
+function Count({ value, label, tone }: { value: number; label: string; tone?: string }) {
+  return <span className="inline-flex items-center gap-1.5">
+    {tone && <span className={`size-1.5 rounded-full ${value ? tone : 'bg-stone'}`} />}
+    <b className="font-semibold tabular-nums">{number(value)}</b><span className="text-muted-foreground">{label}</span>
+  </span>
 }

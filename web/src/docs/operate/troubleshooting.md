@@ -176,7 +176,7 @@ documents no run in its chain has answered. A run **Interrupted** by a server re
 carried on the same way.
 
 **Classify is disabled in the reader.** It asks the saved questions, so it waits until at
-least one is saved. Open **Classify** and press **Save tree**.
+least one is saved. Open **Classifiers** and press **Save tree**.
 
 ## Things that are safe to delete
 

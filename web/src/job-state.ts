@@ -1,4 +1,5 @@
 import type { JobEvent, JobPart, JobState } from './api'
+import { sourcesPhrase } from './format'
 
 /** The same bounds the server keeps: lines per job, finished jobs. */
 const TAIL = 200
@@ -84,6 +85,12 @@ export const partOver = (part: JobPart) => part.step !== undefined && stageOf(pa
 
 /** The parts of a job still under way. */
 export const activeParts = (job: Pick<JobState, 'parts'>) => (job.parts ?? []).filter(part => !partOver(part))
+
+/**
+ * What a job covers, short enough for one line. A run is labelled with every source it
+ * walks, so it says how many; any other job's label is already its subject.
+ */
+export const jobScope = (job: Pick<JobState, 'kind' | 'label'>) => job.kind === 'run' ? sourcesPhrase(job.label.split(', ').filter(Boolean)) : job.label
 
 /** A step's stage as a word: `Collecting` for `tampa.gov · collect`, `Embedding` for `embed`. */
 export const stageWord = (step: string) => verbs[stageOf(step)] || stageOf(step)

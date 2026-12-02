@@ -1,6 +1,7 @@
 import { useState } from 'react'
 import { useMutation, useQuery } from '@tanstack/react-query'
-import { Check, Play, ScanSearch, Wrench } from 'lucide-react'
+import { Link } from '@tanstack/react-router'
+import { Check, ChevronLeft, Play, ScanSearch, Wrench } from 'lucide-react'
 import { api, type VectorReport } from './api'
 import { Bar, useJobs, useOpenJob } from './jobs'
 import { jobTitle } from './job-state'
@@ -30,7 +31,7 @@ export function VectorMaintenance({ reportId, onReport }: { reportId: string; on
   const error = verify.error || repair.error || embed.error || (job?.error ? new Error(job.error) : result.error)
 
   return <>
-    <PageHeader title="Vector maintenance" detail="Read every vector fragment back before choosing a repair. The audit leaves stored vectors unchanged.">
+    <PageHeader eyebrow={<Link to="/system" className="inline-flex items-center gap-1 hover:text-foreground"><ChevronLeft className="size-3.5" />Health</Link>} title="Vector maintenance" hint="Reads every vector fragment back before a repair is chosen. The audit leaves stored vectors unchanged, and no archive file is ever removed by maintenance.">
       <Button disabled={busy} onClick={() => verify.mutate()}>{verify.isPending ? <Spinner /> : <ScanSearch />}Verify vectors</Button>
     </PageHeader>
     {error && <ErrorBox error={error} />}

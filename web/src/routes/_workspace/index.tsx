@@ -1,14 +1,15 @@
 import React, { useEffect, useRef, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { Link, createFileRoute, stripSearchParams, type SearchSchemaInput } from '@tanstack/react-router'
-import { ArrowUp, ChevronDown, ChevronLeft, ChevronRight, X } from 'lucide-react'
+import { ArrowUp, ChevronDown, ChevronLeft, X } from 'lucide-react'
 import type { CorpusFacets, CorpusFilters, Document, Question } from '../../api'
 import { Candle, useElapsed, useShownInPlace } from '../../feedback'
-import { characters, compact, number, tail } from '../../format'
+import { characters, compact, number, plural, tail } from '../../format'
+import { quotes } from '../../quotes'
 import { SourceIcon } from '../../host-icon'
-import { classificationBadges, classifierOptions, hasScores } from '../../policy'
+import { classificationBadges, classifierOptions } from '../../policy'
 import { queries } from '../../queries'
-import { DocumentLink, documentTransitionName, Empty, ErrorBox, shortSha } from '../../ui'
+import { DocumentLink, documentTransitionName, Empty, ErrorBox, Hint, IconButton, Pager, shortSha } from '../../ui'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
@@ -71,14 +72,19 @@ function SearchPage() {
   const stage: Set = next => setStaged((previous: Search) => ({ ...previous, ...next }))
   const filtersFor = (current: Search, change: Set) => <FilterBar search={current} set={change} classifiers={classifierOptions(saved)} sources={whole.data?.sources || []} facets={query.data?.facets} />
 
-  if (!open) return <div className="relative flex min-h-[calc(100svh-8rem)] flex-col items-center justify-center gap-7 pb-16">
-    {whole.data && <dl className="absolute -top-3 -right-2 flex flex-wrap justify-end gap-x-3 font-serif text-[15px] text-foreground/25">
-      {kindsOf(whole.data.facets?.kinds, whole.data.total).map(([label, count]) => <Stat key={label} value={number(count)} label={label} />)}
-      <Stat value={number(whole.data.sources.length)} label="sources" />
-    </dl>}
-    <h1 className="text-center font-serif text-[52px] leading-[56px] tracking-[-0.01em]">What should we look for?</h1>
-    <SearchBox key="opening" initial="" large ready={asking(staged)} onSearch={text => set({ ...staged, text, page: 1 })}>{filtersFor(staged, stage)}</SearchBox>
-    {whole.error && <ErrorBox error={whole.error} />}
+  if (!open) return <div className="flex min-h-[calc(var(--panel-h)-var(--page-y)*2)] flex-col items-center">
+    <div className="flex w-full flex-1 flex-col items-center justify-center gap-6 pb-[8vh]">
+      <h1 className="text-center font-serif text-[34px] leading-10 tracking-[-0.01em] sm:text-[48px] sm:leading-[52px]">What should we look for?</h1>
+      <SearchBox key="opening" initial="" large ready={asking(staged)} onSearch={text => set({ ...staged, text, page: 1 })}>{filtersFor(staged, stage)}</SearchBox>
+      {/* What there is to search, in a line. How it breaks down by kind is behind the mark. */}
+      <p className="flex h-6 items-center gap-1 text-[13px] text-muted-foreground">
+        {whole.data && <>{plural(whole.data.total, 'document')} from {plural(whole.data.sources.length, 'source')}
+          <Hint><dl className="grid grid-cols-[1fr_auto] gap-x-6 gap-y-1">{kindsOf(whole.data.facets?.kinds, whole.data.total).map(([label, count]) => <React.Fragment key={label}><dt className="first-letter:uppercase">{label}</dt><dd className="text-right font-mono text-xs text-foreground">{number(count)}</dd></React.Fragment>)}</dl></Hint>
+        </>}
+      </p>
+      {whole.error && <ErrorBox error={whole.error} />}
+    </div>
+    <Quote />
   </div>
 
   const data = query.data
@@ -86,24 +92,18 @@ function SearchPage() {
   const searching = query.isFetching && (query.isPlaceholderData || !data)
   const pages = Math.max(1, Math.ceil((data?.total || 0) / (data?.page_size || 25)))
   return <>
-    <div className="mb-3 flex items-center gap-3">
-      <button type="button" onClick={() => navigate({ search: cleared })} className="inline-flex h-12 shrink-0 items-center gap-1 self-start text-[13px] text-muted-foreground hover:text-foreground" aria-label="New search"><ChevronLeft className="size-4" /><span className="hidden sm:inline">New</span></button>
+    <div className="flex items-start gap-1 sm:gap-2">
+      <IconButton label="New search" variant="ghost" className="mt-1.5 -ml-2 text-muted-foreground" onClick={() => navigate({ search: cleared })}><ChevronLeft /></IconButton>
       <SearchBox key={search.text} initial={search.text} ready busy={searching} onSearch={text => set({ text, page: 1 })}>{filtersFor(search, set)}</SearchBox>
     </div>
-    <p className="flex h-5 items-center gap-2 pl-12 text-[13px] text-muted-foreground">
-      {searching ? <Searching /> : data ? `${number(data.total)} documents · ${characters(data.total_chars)}` : ''}
+    <p className="mt-4 flex min-h-5 flex-wrap items-center gap-2 border-b pb-3 text-[13px] text-muted-foreground">
+      {searching ? <Searching /> : data ? `${plural(data.total, 'document')} · ${characters(data.total_chars)}` : ''}
       {!searching && sourcesIn(search.source).length === 1 && <Link to="/classifiers" search={{ source: sourcesIn(search.source)[0] }} className="ml-auto text-foreground underline underline-offset-2">Classify this source</Link>}
     </p>
-    <section aria-busy={searching} className={`mt-6 transition-opacity duration-(--motion-indicator) ${searching && data ? 'pointer-events-none opacity-45' : ''}`}>
-      <div className="flex h-8 items-center gap-6 border-b border-foreground text-[11px] font-semibold uppercase tracking-[0.08em] text-muted-foreground">
-        <span className="flex-1">Document</span><span className="hidden w-56 md:block">Scores</span><span className="w-16 text-right">Blob</span>
-      </div>
+    <section aria-busy={searching} className={`transition-opacity duration-(--motion-indicator) ${searching && data ? 'pointer-events-none opacity-45' : ''}`}>
       {query.error ? <ErrorBox error={query.error} /> : !data ? Array.from({ length: 8 }, (_, i) => <ResultRow key={i} questions={[]} />) : data.documents.map(doc => <ResultRow key={`${doc.source}:${doc.resource}:${doc.derived_sha}`} doc={doc} questions={saved} />)}
       {data && !searching && !data.documents.length && <Empty>No documents match. Loosen a filter or try other words.</Empty>}
-      {data && data.total > 0 && <div className="flex items-center justify-between py-4 text-[13px] text-muted-foreground">
-        <span>Page {search.page} of {number(pages)}</span>
-        <span className="flex gap-2"><Button variant="outline" size="sm" disabled={search.page === 1} onClick={() => set({ page: search.page - 1 })}><ChevronLeft />Previous</Button><Button variant="outline" size="sm" disabled={search.page >= pages} onClick={() => set({ page: search.page + 1 })}>Next<ChevronRight /></Button></span>
-      </div>}
+      {data && data.total > 0 && <Pager page={search.page} pages={pages} onPage={page => set({ page })} />}
     </section>
   </>
 }
@@ -123,8 +123,20 @@ const kindsOf = (kinds: Record<string, number> | undefined, total: number): Arra
   ? Object.entries(kinds).filter(([, count]) => count > 0).sort((a, b) => b[1] - a[1]).map(([kind, count]) => [kindLabels[kind] || kind, count])
   : [['documents', total]]
 
-function Stat({ value, label }: { value: string; label: string }) {
-  return <div className="flex flex-row-reverse gap-1"><dt>{label}</dt><dd>{value}</dd></div>
+/**
+ * One of the Founders at the foot of the opening page, a different one each visit. Chosen
+ * after mount: the shell is rendered once at build time, and a pick made there would
+ * disagree with the browser's.
+ */
+function Quote() {
+  const [quote, setQuote] = useState<(typeof quotes)[number]>()
+  useEffect(() => setQuote(quotes[Math.floor(Math.random() * quotes.length)]), [])
+  return <figure className="grid min-h-16 max-w-xl content-end gap-1 text-center max-[700px]:hidden">
+    {quote && <>
+      <blockquote className="font-serif text-[15px] leading-5 italic text-muted-foreground">“{quote.text}”</blockquote>
+      <figcaption className="text-[11px] text-muted-foreground/70">{quote.who}, {quote.where}</figcaption>
+    </>}
+  </figure>
 }
 
 /**
@@ -134,12 +146,12 @@ function Stat({ value, label }: { value: string; label: string }) {
 function SearchBox({ initial, large, ready, busy, onSearch, children }: { initial: string; large?: boolean; ready?: boolean; busy?: boolean; onSearch: (text: string) => void; children: React.ReactNode }) {
   const [draft, setDraft] = useState(initial)
   return <form className={`w-full ${large ? 'max-w-[760px]' : 'flex-1'}`} onSubmit={event => { event.preventDefault(); if (draft.trim() || ready) onSearch(draft.trim()) }}>
-    <div className="grid rounded-[22px] border border-input bg-background shadow-[0_1px_2px_rgba(26,23,18,0.04),0_10px_30px_rgba(26,23,18,0.06)] focus-within:border-stone">
-      <input autoFocus={large} value={draft} onChange={event => setDraft(event.target.value)} placeholder="Search the corpus: a phrase, a name, a project" aria-label="Search the corpus"
-        className={`bg-transparent px-5 outline-none placeholder:text-muted-foreground ${large ? 'h-[72px] text-[18px]' : 'h-14 text-[15px]'}`} />
-      <div className="flex min-w-0 items-center gap-2 px-3 pb-3">
+    <div className={`grid border border-input bg-background shadow-[0_1px_2px_rgba(26,23,18,0.04),0_10px_30px_rgba(26,23,18,0.06)] focus-within:border-stone ${large ? 'rounded-[20px]' : 'rounded-2xl'}`}>
+      <input autoFocus={large} value={draft} onChange={event => setDraft(event.target.value)} placeholder="A phrase, a name, a project" aria-label="Search the corpus"
+        className={`min-w-0 bg-transparent outline-none placeholder:text-muted-foreground ${large ? 'h-16 px-5 text-[17px]' : 'h-12 px-4 text-[15px]'}`} />
+      <div className={`flex min-w-0 items-center gap-2 ${large ? 'px-3 pb-3' : 'px-2 pb-2'}`}>
         {children}
-        <button type="submit" disabled={!draft.trim() && !ready} aria-label={busy ? 'Searching' : 'Search'} className="relative ml-auto grid size-10 shrink-0 place-items-center rounded-full bg-foreground text-parchment transition-opacity duration-(--motion-micro) disabled:opacity-25">
+        <button type="submit" disabled={!draft.trim() && !ready} aria-label={busy ? 'Searching' : 'Search'} className="relative ml-auto grid size-9 shrink-0 place-items-center rounded-full bg-foreground text-parchment transition-opacity duration-(--motion-micro) disabled:opacity-25">
           {busy ? <><span aria-hidden className="absolute -inset-1 animate-spin rounded-full border-2 border-transparent border-t-flame motion-reduce:animate-none" /><Candle /></> : <ArrowUp className="size-[18px]" />}
         </button>
       </div>
@@ -152,19 +164,16 @@ function FilterBar({ search, set, classifiers, sources, facets }: { search: Sear
   const chosen = sourcesIn(search.source)
   const classifier = classifiers.find(([key]) => key === search.classifier)?.[1] || search.classifier
   const any = Boolean(search.classifier || chosen.length || search.usage !== 'all' || search.address)
-  return <div className="flex min-w-0 flex-1 flex-nowrap items-center gap-1">
+  return <div className="flex min-w-0 flex-1 flex-nowrap items-center gap-0.5 overflow-x-auto [scrollbar-width:none]">
     <Filter kind="classifier" label="Classifiers" value={search.classifier ? `${classifier} ${search.minScore || '0'}–${search.maxScore || '1'}` : ''} onClear={() => set({ classifier: '', page: 1 })}>
       <ClassifierPanel search={search} set={set} classifiers={classifiers} facets={facets} />
     </Filter>
-    <Divider />
     <Filter kind="source" label="Sources" value={chosen.length ? `${chosen[0]}${chosen.length > 1 ? ` +${chosen.length - 1}` : ''}` : ''} onClear={() => set({ source: '', page: 1 })}>
       <SourcePanel chosen={chosen} set={set} sources={sources} counts={facets?.sources} />
     </Filter>
-    <Divider />
     <Filter kind="usage" label="Usage" value={search.usage !== 'all' ? search.usage : ''} onClear={() => set({ usage: 'all', page: 1 })}>
       <UsagePanel usage={search.usage} set={set} counts={facets?.usage} />
     </Filter>
-    <Divider />
     <Filter kind="words" label="Address" value={search.address} onClear={() => set({ address: '', page: 1 })}>
       <AddressPanel address={search.address} set={set} />
     </Filter>
@@ -172,24 +181,22 @@ function FilterBar({ search, set, classifiers, sources, facets }: { search: Sear
   </div>
 }
 
-const Divider = () => <span aria-hidden className="mx-0.5 h-5 w-px shrink-0 bg-rule" />
-
 function Filter({ kind, label, value, onClear, children }: { kind: Tone; label: string; value: string; onClear: () => void; children: React.ReactNode }) {
   return <Popover>
-    <span className={`inline-flex h-9 min-w-0 items-center rounded-full text-[14px] transition-colors duration-(--motion-micro) ${value.length > 14 ? 'shrink' : 'shrink-0'} ${value ? tone[kind].on : 'text-muted-foreground hover:bg-canvas hover:text-foreground'}`}>
-      <PopoverTrigger type="button" className="inline-flex h-full min-w-0 items-center gap-2 rounded-full pr-2 pl-3 outline-none focus-visible:ring-2 focus-visible:ring-flame/40">
+    <span className={`inline-flex h-8 min-w-0 items-center rounded-full text-[13px] transition-colors duration-(--motion-micro) ${value.length > 14 ? 'shrink' : 'shrink-0'} ${value ? tone[kind].on : 'text-muted-foreground hover:bg-muted hover:text-foreground'}`}>
+      <PopoverTrigger type="button" className="inline-flex h-full min-w-0 items-center gap-1.5 rounded-full pr-2 pl-2.5 outline-none focus-visible:ring-2 focus-visible:ring-flame/40">
         <span className={`size-1.5 shrink-0 rounded-full ${tone[kind].dot}`} />
         {value ? <b className="min-w-0 truncate font-semibold" title={value}>{value}</b> : <span>{label}</span>}
         {!value && <ChevronDown className="size-3.5 opacity-60" />}
       </PopoverTrigger>
       {value && <button type="button" aria-label={`Clear ${label}`} onClick={onClear} className="shrink-0 pr-2.5 opacity-60 hover:opacity-100"><X className="size-3.5" /></button>}
     </span>
-    <PopoverContent align="start" sideOffset={10} className="w-80 p-3">{children}</PopoverContent>
+    <PopoverContent align="start" sideOffset={10} collisionPadding={12} className="w-80 max-w-[calc(100vw-1.5rem)] p-3">{children}</PopoverContent>
   </Popover>
 }
 
 function PanelTitle({ kind, children }: { kind: Tone; children: React.ReactNode }) {
-  return <span className="mb-1 inline-flex items-center gap-2 px-1 text-[11px] font-semibold uppercase tracking-[0.08em] text-muted-foreground"><span className={`size-1.5 rounded-full ${tone[kind].dot}`} />{children}</span>
+  return <span className="mb-1 inline-flex items-center gap-2 px-1 text-xs font-medium text-muted-foreground"><span className={`size-1.5 rounded-full ${tone[kind].dot}`} />{children}</span>
 }
 
 function ClassifierPanel({ search, set, classifiers, facets }: { search: Search; set: Set; classifiers: Array<[string, string]>; facets?: CorpusFacets }) {
@@ -201,9 +208,9 @@ function ClassifierPanel({ search, set, classifiers, facets }: { search: Search;
     const timer = setTimeout(() => set({ minScore: minDraft, maxScore: maxDraft, page: 1 }), 250)
     return () => clearTimeout(timer)
   }, [minDraft, maxDraft, search.minScore, search.maxScore, set])
-  return <div className="grid gap-1">
+  return <div className="grid grid-cols-1 gap-1">
     <PanelTitle kind="classifier">Classifiers · score range</PanelTitle>
-    <div className="grid max-h-96 gap-1 overflow-y-auto">
+    <div className="grid max-h-96 grid-cols-1 gap-1 overflow-y-auto">
       {classifiers.map(([key, label]) => {
         const bins = facets?.scores[key]
         const active = key === search.classifier
@@ -228,9 +235,9 @@ function ClassifierPanel({ search, set, classifiers, facets }: { search: Search;
 function SourcePanel({ chosen, set, sources, counts }: { chosen: string[]; set: Set; sources: string[]; counts?: Record<string, number> }) {
   const max = Math.max(1, ...Object.values(counts || {}))
   const toggle = (source: string) => set({ source: (chosen.includes(source) ? chosen.filter(s => s !== source) : [...chosen, source]).join(','), page: 1 })
-  return <div className="grid gap-1">
+  return <div className="grid grid-cols-1 gap-1">
     <PanelTitle kind="source">Sources · pick any</PanelTitle>
-    <div className="grid max-h-96 overflow-y-auto">
+    <div className="grid max-h-96 grid-cols-1 overflow-y-auto">
       {sources.map(source => {
         const active = chosen.includes(source)
         const count = counts?.[source]
@@ -250,7 +257,7 @@ const usageOptions: Array<[string, string]> = [['all', 'All'], ['included', 'Inc
 
 function UsagePanel({ usage, set, counts }: { usage: string; set: Set; counts?: Record<string, number> }) {
   const all = counts ? (counts.included || 0) + (counts.excluded || 0) : 0
-  return <div className="grid gap-1">
+  return <div className="grid grid-cols-1 gap-1">
     <PanelTitle kind="usage">Usage</PanelTitle>
     {usageOptions.map(([value, label]) => {
       const count = !counts ? undefined : value === 'all' ? all : counts[value]
@@ -275,31 +282,30 @@ function AddressPanel({ address, set }: { address: string; set: Set }) {
 /** One result. Without a document it is the same row with every data slot masked, so the page and its skeleton share one layout. */
 function ResultRow({ doc, questions }: { doc?: Document; questions: Question[] }) {
   const titleRef = useRef<HTMLElement>(null)
-  if (!doc) return <div aria-busy className="flex items-start gap-6 border-b py-4">
+  if (!doc) return <div aria-busy className="flex items-start gap-6 border-b py-3.5">
     <span className="grid min-w-0 flex-1 gap-1.5">
-      <b className="text-[15px] leading-5 font-semibold"><Skeleton mask="City Council Regular Session — Minutes" /></b>
-      <span className="text-xs"><Skeleton mask="tampa.gov · https://www.tampa.gov/agendas/2025/res.pdf · 14.2k chars" /></span>
+      <b className="text-sm leading-5 font-medium"><Skeleton mask="City Council Regular Session — Minutes" /></b>
+      <span className="truncate text-xs"><Skeleton mask="tampa.gov · https://www.tampa.gov/agendas/2025/res.pdf · 14.2k chars" /></span>
     </span>
-    <span className="hidden w-56 gap-1.5 pt-0.5 md:flex"><Skeleton className="h-5 w-20" /><Skeleton className="h-5 w-24" /></span>
-    <span className="w-16 pt-0.5 text-right font-mono text-xs"><Skeleton mask="a3f91c2" /></span>
+    <span className="hidden w-56 justify-end gap-1.5 pt-0.5 md:flex"><Skeleton className="h-5 w-20" /><Skeleton className="h-5 w-24" /></span>
   </div>
   const badges = classificationBadges(doc.classifications, questions).slice(0, 3)
   const armTransition = () => { if (titleRef.current) titleRef.current.style.viewTransitionName = documentTransitionName(doc) }
   const disarmTransition = () => { if (titleRef.current) titleRef.current.style.viewTransitionName = '' }
-  return <div className={`group flex items-start gap-6 border-b py-4 ${doc.excluded ? 'opacity-55' : ''}`} onPointerDown={armTransition} onMouseLeave={disarmTransition}>
-    <DocumentLink doc={doc} className="grid min-w-0 flex-1 gap-1.5">
-      <b ref={titleRef} className="w-fit text-[15px] leading-5 font-semibold group-hover:underline">{doc.title || tail(doc.resource)}</b>
+  return <div className={`group relative flex items-start gap-6 border-b py-3.5 hover:bg-hover ${doc.excluded ? 'opacity-55' : ''}`} onPointerDown={armTransition} onMouseLeave={disarmTransition}>
+    <DocumentLink doc={doc} className="grid min-w-0 flex-1 gap-1.5 after:absolute after:inset-0">
+      <b ref={titleRef} className="w-fit text-sm leading-5 font-medium wrap-anywhere">{doc.title || tail(doc.resource)}</b>
       <span className="flex min-w-0 items-center gap-2 text-xs text-muted-foreground">
-        <span className={`inline-flex shrink-0 items-center gap-1 rounded px-1.5 py-px font-medium ${tone.source.on}`}><SourceIcon source={doc.source} size={12} />{doc.source}</span>
-        <span className="truncate">{doc.resource}</span>
-        <span className="shrink-0">· {characters(doc.chars)}</span>
+        <span className="inline-flex shrink-0 items-center gap-1.5 font-medium text-foreground/80"><SourceIcon source={doc.source} size={14} />{doc.source}</span>
+        <span className="truncate" title={doc.resource}>{doc.resource.replace(/^https?:\/\//, '')}</span>
+        <span className="shrink-0 max-sm:hidden">{characters(doc.chars)}</span>
+        <span className="shrink-0 font-mono max-lg:hidden" title="Blob">{shortSha(doc.blob_sha)}</span>
         {doc.excluded && <span className="shrink-0 rounded px-1.5 py-px font-medium text-destructive shadow-[inset_0_0_0_1px_var(--destructive-line)]">excluded</span>}
       </span>
     </DocumentLink>
-    <span className="hidden w-56 flex-wrap gap-1.5 pt-0.5 md:flex">
-      {badges.length ? badges.map(badge => <span key={badge.key} className={`rounded px-2 py-0.5 text-xs font-semibold ${badge.tone === 'muted' ? 'text-muted-foreground shadow-[inset_0_0_0_1px_var(--rule)]' : tone.classifier.on}`}>{badge.text}</span>) : <span className="text-xs text-muted-foreground">{hasScores(doc.classifications) ? 'No tags' : 'Not classified'}</span>}
-    </span>
-    <span className="w-16 pt-0.5 text-right font-mono text-xs text-muted-foreground">{shortSha(doc.blob_sha)}</span>
+    {badges.length > 0 && <span className="hidden max-w-56 shrink-0 flex-wrap justify-end gap-1.5 pt-0.5 md:flex">
+      {badges.map(badge => <span key={badge.key} className={`rounded px-2 py-0.5 text-xs font-medium ${badge.tone === 'muted' ? 'text-muted-foreground shadow-[inset_0_0_0_1px_var(--rule)]' : tone.classifier.on}`}>{badge.text}</span>)}
+    </span>}
   </div>
 }
 
@@ -321,9 +327,8 @@ function Histogram({ bins, from, to, active }: { bins: number[]; from: number; t
 /** Search before its data arrives: the results page with every row masked. */
 function SearchSkeleton() {
   return <div aria-busy>
-    <Skeleton className="mb-3 ml-12 h-[110px] max-w-[760px] rounded-[22px]" />
-    <section className="mt-6">
-      <div className="flex h-8 items-center border-b border-foreground text-[11px] font-semibold uppercase tracking-[0.08em] text-muted-foreground">Document</div>
+    <Skeleton className="ml-9 h-[98px] rounded-2xl" />
+    <section className="mt-12 border-t">
       {Array.from({ length: 8 }, (_, i) => <ResultRow key={i} questions={[]} />)}
     </section>
   </div>

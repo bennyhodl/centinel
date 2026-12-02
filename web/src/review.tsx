@@ -49,8 +49,8 @@ export function Review() {
     },
   })
 
-  return <div className="flex flex-col xl:h-[calc(100svh-5.25rem)]">
-    <PageHeader title="Review" detail={detail}>
+  return <div className="flex flex-col xl:h-[calc(var(--panel-h)-var(--page-y)*2)]">
+    <PageHeader title="Review" hint={detail}>
       {evaluation.data && evaluation.data.reviews > 0 && <Agreement evaluation={evaluation.data} />}
     </PageHeader>
     {queue.error ? <ErrorBox error={queue.error} /> : questions.error ? <ErrorBox error={questions.error} /> : !queue.data || !questions.data ? <div className="flex items-center gap-2 py-6 text-sm text-muted-foreground"><Spinner /> Reading the queue…</div>
@@ -102,8 +102,8 @@ function Card({ candidate, questions, evaluation, busy, error, last, left, onSub
   const facts = [candidate.source, address(candidate.resource), text.data?.kind.toUpperCase(), characters(candidate.chars), shortSha(candidate.blob_sha)]
   return <div className="grid min-h-0 flex-1 items-stretch gap-10 xl:grid-cols-[minmax(0,1fr)_340px]">
     <article className="flex min-h-0 min-w-0 flex-col gap-3.5">
-      <header className="grid gap-1 border-b border-foreground pb-3">
-        <h2 className="text-xl leading-[26px] font-semibold tracking-[-0.01em] wrap-anywhere [&_a]:hover:underline"><DocumentLink doc={candidate}>{candidate.title || tail(candidate.resource)}</DocumentLink></h2>
+      <header className="grid gap-1 border-b pb-3">
+        <h2 className="text-lg leading-6 font-semibold tracking-[-0.01em] wrap-anywhere [&_a]:hover:underline"><DocumentLink doc={candidate}>{candidate.title || tail(candidate.resource)}</DocumentLink></h2>
         <p className="flex flex-wrap items-center gap-x-2 text-xs text-muted-foreground">
           <span className="wrap-anywhere">{facts.filter(Boolean).join(' · ')}</span>
           {candidate.excluded && <span className="rounded-sm bg-flame-soft px-1.5 py-px font-semibold text-flame-ink">Excluded from search</span>}
@@ -130,10 +130,10 @@ function Card({ candidate, questions, evaluation, busy, error, last, left, onSub
         {error && <ErrorBox error={error} />}
         {last && <p className="text-xs text-muted-foreground">{last}</p>}
         <div className="flex gap-2">
-          {junk && <Button variant="outline" className="h-10 px-3.5" disabled={busy} onClick={() => onSubmit(junk)}>← Junk</Button>}
-          <Button className="h-10 flex-1 font-semibold" disabled={busy} onClick={() => onSubmit(answers)}>{busy && <Spinner />}Record & next <Key>↵</Key></Button>
+          {junk && <Button variant="outline" disabled={busy} onClick={() => onSubmit(junk)}>Junk <Key>←</Key></Button>}
+          <Button className="flex-1" disabled={busy} onClick={() => onSubmit(answers)}>{busy && <Spinner />}Record & next <Key>↵</Key></Button>
         </div>
-        <p className="text-[11px] text-muted-foreground">1–9 picks a question · Y or N answers it{junk ? ' · → keeps the page' : ''}</p>
+        <p className="text-[11px] text-muted-foreground max-xl:hidden">1–9 picks a question · Y or N answers it{junk ? ' · → keeps the page' : ''}</p>
       </footer>
     </aside>
   </div>
@@ -162,10 +162,10 @@ function Verdict({ question, candidate, answer, model, agreement, active, onPick
   const disagree = answer != null && model != null && answer !== model
   return <section onPointerDown={onPick} className={`relative grid gap-2.5 border-b border-rule py-4 ${active ? 'before:absolute before:inset-y-4 before:-left-3 before:w-0.5 before:rounded-full before:bg-flame' : ''}`}>
     <div className="flex items-baseline justify-between gap-3">
-      <h3 className="text-sm font-semibold" title={question.instructions}>{label(question.id)}</h3>
-      <span className={`shrink-0 font-mono text-[13px] ${doubt ? 'font-semibold text-flame-ink' : shown == null ? 'text-muted-foreground' : ''}`}>{call}</span>
+      <h3 className="text-sm font-medium" title={question.instructions}>{label(question.id)}</h3>
+      <span className={`shrink-0 font-mono text-xs ${doubt ? 'font-medium text-flame-ink' : 'text-muted-foreground'}`}>{call}</span>
     </div>
-    <div className="h-1.5 rounded-full bg-track"><div className={`h-full rounded-full ${doubt ? 'bg-flame' : 'bg-foreground'}`} style={{ width: `${(shown ?? 0) * 100}%` }} /></div>
+    <div className="h-1 rounded-full bg-track"><div className={`h-full rounded-full ${doubt ? 'bg-flame' : 'bg-foreground'}`} style={{ width: `${(shown ?? 0) * 100}%` }} /></div>
     {isChoice(question)
       ? <div className="flex flex-wrap gap-1.5">{(question.options || []).map(option => {
           const p = candidate.classifications[`${question.id}:${option.id}`]
@@ -184,7 +184,7 @@ function Verdict({ question, candidate, answer, model, agreement, active, onPick
 /** An answer to press: inked when it is the one on the card. */
 function Choice({ on, wide, title, onClick, children }: { on: boolean; wide?: boolean; title?: string; onClick: () => void; children: ReactNode }) {
   return <button type="button" aria-pressed={on} title={title} onClick={onClick}
-    className={`inline-flex items-center justify-center gap-1.5 transition-colors duration-(--motion-micro) ${wide ? 'h-8 rounded-md text-[13px] font-semibold' : 'h-6 rounded-sm px-2 text-xs'} ${on ? 'bg-primary font-semibold text-primary-foreground' : 'text-ink-soft shadow-[inset_0_0_0_1px_var(--input)] hover:bg-hover'}`}>
+    className={`inline-flex items-center justify-center gap-1.5 transition-colors duration-(--motion-micro) ${wide ? 'h-8 rounded-md text-[13px] font-medium' : 'h-6 rounded-sm px-2 text-xs'} ${on ? 'bg-primary font-medium text-primary-foreground' : 'text-ink-soft shadow-[inset_0_0_0_1px_var(--input)] hover:bg-hover'}`}>
     {children}
   </button>
 }
@@ -225,12 +225,12 @@ function Agreement({ evaluation }: { evaluation: Evaluation }) {
 
 /** Review before its queue arrives: the real header, the document and its panel masked. */
 export function ReviewSkeleton() {
-  return <div aria-busy className="flex flex-col xl:h-[calc(100svh-5.25rem)]">
-    <PageHeader title="Review" detail={detail} />
+  return <div aria-busy className="flex flex-col xl:h-[calc(var(--panel-h)-var(--page-y)*2)]">
+    <PageHeader title="Review" hint={detail} />
     <div className="grid min-h-0 flex-1 gap-10 xl:grid-cols-[minmax(0,1fr)_340px]">
       <div className="grid content-start gap-3.5">
-        <div className="grid gap-1.5 border-b border-foreground pb-3">
-          <Skeleton mask="Community Foundation Tampa Bay Speaker Series" className="text-xl font-semibold" />
+        <div className="grid gap-1.5 border-b pb-3">
+          <Skeleton mask="Community Foundation Tampa Bay Speaker Series" className="text-lg font-semibold" />
           <Skeleton mask="cftampabay · /events/outstanding-speaker-series · HTML · 6.7k chars · 470278a" className="text-xs" />
         </div>
         {Array.from({ length: 8 }, (_, i) => <Skeleton key={i} className="h-4" />)}

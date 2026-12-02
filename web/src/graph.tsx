@@ -11,7 +11,7 @@ import { useInvestigate } from './investigate'
 import { queries } from './queries'
 import { useTheme } from './theme'
 import { compact, number, plural } from './format'
-import { ErrorBox, SectionRule, Spinner } from './ui'
+import { ErrorBox, Hint, IconButton, SectionRule, Spinner } from './ui'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
@@ -20,8 +20,8 @@ import { Skeleton } from '@/components/ui/skeleton'
 
 const route = getRouteApi('/_workspace/graph')
 
-/** The page's frame: the canvas takes the whole card, as the Classify page does. */
-const frame = 'relative -mx-5 -my-6 h-[calc(100svh-3rem)] overflow-hidden bg-canvas bg-[radial-gradient(var(--dot)_1.4px,transparent_1.4px)] [background-size:18px_18px] md:-mx-10 md:-my-8 md:h-[calc(100svh-1.25rem-2px)] md:rounded-2xl'
+/** The page's frame: the route is a canvas, so this fills the panel. */
+const frame = 'relative h-full overflow-hidden bg-canvas bg-[radial-gradient(var(--dot)_1.4px,transparent_1.4px)] [background-size:18px_18px]'
 const card = 'rounded-xl bg-background/95 shadow-[0_0_0_1px_var(--rule),0_4px_14px_rgba(26,23,18,0.06)]'
 
 /** "At least N pages" choices. Steps rather than a free number, so one filter change is one read. */
@@ -101,35 +101,28 @@ export function GraphPage() {
     <div ref={container} className="absolute inset-0" />
     {hover && view.data && <HoverCard hover={hover} nodes={nodes} edgeMap={edgeMap} />}
 
-    <div className="pointer-events-none absolute inset-x-4 top-4 flex flex-wrap items-start justify-between gap-3">
-      <div className="grid justify-items-start gap-3 [&>*]:pointer-events-auto">
-        <div className={`flex flex-wrap items-center gap-3 px-4 py-2.5 ${card}`}>
-          <span className="font-serif text-[28px] leading-none">Graph</span>
-          <span className="h-6 w-px bg-rule" />
-          <span className="text-[13px] text-muted-foreground">
-            {totals && shown
-              ? <>{plural(totals.sources, 'source')} · {shown.hosts === totals.hosts ? plural(totals.hosts, 'host') : `${number(shown.hosts)} of ${plural(totals.hosts, 'host')}`} · {shown.edges === totals.edges ? plural(totals.edges, 'edge') : `${number(shown.edges)} of ${plural(totals.edges, 'edge')}`} · {compact(totals.links)} links · {number(totals.open)} open</>
-              : <Skeleton mask="16 sources · 461 of 2,847 hosts · 616 edges · 625k links" />}
-          </span>
-        </div>
-        <div className={`flex flex-wrap items-center gap-3 px-4 py-2.5 ${card}`}>
+    <div className="pointer-events-none absolute inset-x-3 top-3 flex flex-wrap items-start justify-between gap-2">
+      <div className="grid max-w-full justify-items-start gap-2 [&>*]:pointer-events-auto">
+        <div className={`flex max-w-full flex-wrap items-center gap-x-3 gap-y-2 px-3.5 py-2 ${card}`}>
+          <span className="flex items-center gap-1.5"><h1 className="font-serif text-[22px] leading-8">Graph</h1><Hint>Which hosts this archive’s sources link to. Drag to move, scroll to zoom, hover an edge for its weight, and click a node for its card.</Hint></span>
           <NodeSearch nodes={view.data?.nodes ?? []} onPick={focus} />
-          <span className="h-6 w-px bg-rule" />
-          <span className="text-xs text-muted-foreground">At least</span>
           <Select value={String(search.min)} onValueChange={value => setFilter({ min: Number(value) })}>
-            <SelectTrigger className="h-8 w-32 text-[13px]"><SelectValue /></SelectTrigger>
-            <SelectContent>{minPagesOptions.map(option => <SelectItem key={option} value={String(option)}>{plural(option, 'page')}</SelectItem>)}</SelectContent>
+            <SelectTrigger className="h-8 w-36 text-[13px]" aria-label="Fewest pages a link must come from"><SelectValue /></SelectTrigger>
+            <SelectContent>{minPagesOptions.map(option => <SelectItem key={option} value={String(option)}>{option}+ {option === 1 ? 'page' : 'pages'}</SelectItem>)}</SelectContent>
           </Select>
-          <Button size="sm" variant={search.refused ? 'default' : 'outline'} aria-pressed={search.refused} onClick={() => setFilter({ refused: !search.refused })}><Ban />{search.refused ? 'Refused hidden' : 'Hide refused'}</Button>
+          <IconButton size="icon-sm" label={search.refused ? 'Refused hosts are hidden. Show them' : 'Hide refused hosts'} variant={search.refused ? 'default' : 'outline'} aria-pressed={search.refused} onClick={() => setFilter({ refused: !search.refused })}><Ban /></IconButton>
         </div>
+        <span className={`max-w-full truncate px-3 py-1 text-xs text-muted-foreground ${card} !rounded-full`}>
+          {totals && shown
+            ? <>{plural(totals.sources, 'source')} · {shown.hosts === totals.hosts ? plural(totals.hosts, 'host') : `${number(shown.hosts)} of ${plural(totals.hosts, 'host')}`} · {shown.edges === totals.edges ? plural(totals.edges, 'edge') : `${number(shown.edges)} of ${plural(totals.edges, 'edge')}`}<span className="max-sm:hidden"> · {compact(totals.links)} links · {number(totals.open)} open</span></>
+            : <Skeleton mask="16 sources · 461 of 2,847 hosts · 616 edges" />}
+        </span>
         {view.error && <ErrorBox error={view.error} />}
       </div>
-      <Legend />
+      <span className="max-lg:hidden"><Legend /></span>
     </div>
 
-    <div className="pointer-events-none absolute inset-x-4 bottom-4 flex flex-wrap items-end justify-between gap-3">
-      <span />
-      <span className={`rounded-full bg-background/90 px-3 py-1 text-xs text-muted-foreground shadow-[0_0_0_1px_var(--rule)]`}>Drag to move · scroll to zoom · hover an edge for its weight · click a node for its card</span>
+    <div className="pointer-events-none absolute inset-x-3 bottom-3 flex flex-wrap items-end justify-end gap-3">
       <span className="grid justify-items-end gap-2 text-xs">
         {view.data?.truncated && <span className="rounded-full bg-background/90 px-3 py-1 text-muted-foreground shadow-[0_0_0_1px_var(--rule)]">Showing the strongest {number(view.data.edges.length)} edges; raise the page floor to see the rest</span>}
         {(settling || view.isFetching) && <span className="inline-flex items-center gap-2 rounded-full bg-background/90 px-3 py-1 text-flame-ink shadow-[0_0_0_1px_var(--rule)]"><span className="size-1.5 rounded-full bg-flame shadow-[0_0_0_3px_var(--flame-halo)]" />{view.isFetching ? 'Reading the ledgers' : 'Settling the layout'}</span>}
@@ -150,25 +143,20 @@ export function GraphPage() {
 /** The canvas before the graph arrives: the same frame and chrome, with blanks where the counts go. */
 export function GraphSkeleton() {
   return <div aria-busy className={frame}>
-    <div className="absolute inset-x-4 top-4 flex flex-wrap items-start justify-between gap-3">
-      <div className="grid justify-items-start gap-3">
-        <div className={`flex items-center gap-3 px-4 py-2.5 ${card}`}>
-          <span className="font-serif text-[28px] leading-none">Graph</span>
-          <span className="h-6 w-px bg-rule" />
-          <span className="text-[13px]"><Skeleton mask="16 sources · 461 of 2,847 hosts · 616 edges · 625k links" /></span>
+    <div className="absolute inset-x-3 top-3 flex flex-wrap items-start justify-between gap-2">
+      <div className="grid max-w-full justify-items-start gap-2">
+        <div className={`flex max-w-full flex-wrap items-center gap-x-3 gap-y-2 px-3.5 py-2 ${card}`}>
+          <span className="font-serif text-[22px] leading-8">Graph</span>
+          <Input disabled placeholder="Find a source or host" className="h-8 w-56 max-w-full text-[13px]" />
+          <Skeleton className="h-8 w-36 rounded-md" />
+          <Button size="icon-sm" variant="outline" disabled aria-label="Hide refused hosts"><Ban /></Button>
         </div>
-        <div className={`flex items-center gap-3 px-4 py-2.5 ${card}`}>
-          <Input disabled placeholder="Find a source or host" className="h-8 w-64 text-[13px]" />
-          <span className="h-6 w-px bg-rule" />
-          <span className="text-xs text-muted-foreground">At least</span>
-          <Skeleton className="h-8 w-32 rounded-md" />
-          <Button size="sm" variant="outline" disabled><Ban />Hide refused</Button>
-        </div>
+        <span className={`px-3 py-1 text-xs ${card} !rounded-full`}><Skeleton mask="16 sources · 461 of 2,847 hosts · 616 edges" /></span>
       </div>
-      <Legend />
+      <span className="max-lg:hidden"><Legend /></span>
     </div>
     <div className="absolute inset-0 grid place-items-center">
-      <svg viewBox="0 0 320 200" className="w-80 opacity-60" aria-hidden>
+      <svg viewBox="0 0 320 200" className="w-80 max-w-[80%] opacity-60" aria-hidden>
         <g className="stroke-rule" strokeWidth="2"><line x1="160" y1="100" x2="60" y2="50" /><line x1="160" y1="100" x2="250" y2="40" /><line x1="160" y1="100" x2="90" y2="160" /><line x1="160" y1="100" x2="270" y2="150" /></g>
         <circle cx="160" cy="100" r="14" className="animate-pulse fill-track" />
         <g className="fill-canvas stroke-track" strokeWidth="2"><circle cx="60" cy="50" r="7" /><circle cx="250" cy="40" r="9" /><circle cx="90" cy="160" r="6" /><circle cx="270" cy="150" r="8" /></g>
@@ -192,10 +180,10 @@ function NodeSearch({ nodes, onPick }: { nodes: GraphNode[]; onPick: (id: string
   const [open, setOpen] = useState(false)
   const found = searchNodes(nodes, query)
   const pick = (node: GraphNode) => { onPick(node.id); setQuery(labelOf(node)); setOpen(false) }
-  return <div className="relative" onBlur={event => { if (!event.currentTarget.contains(event.relatedTarget as Node)) setOpen(false) }}>
+  return <div className="relative max-w-full" onBlur={event => { if (!event.currentTarget.contains(event.relatedTarget as Node)) setOpen(false) }}>
     <Search className="pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-muted-foreground" />
-    <Input value={query} onChange={event => { setQuery(event.target.value); setOpen(true) }} onFocus={() => setOpen(true)} onKeyDown={event => { if (event.key === 'Enter' && found[0]) pick(found[0]); if (event.key === 'Escape') setOpen(false) }} placeholder="Find a source or host" aria-label="Find a source or host" className="h-8 w-64 pl-8 text-[13px]" />
-    {open && found.length > 0 && <div role="listbox" className="absolute top-full left-0 z-30 mt-2 grid w-80 rounded-lg border bg-popover p-1 shadow-md">
+    <Input value={query} onChange={event => { setQuery(event.target.value); setOpen(true) }} onFocus={() => setOpen(true)} onKeyDown={event => { if (event.key === 'Enter' && found[0]) pick(found[0]); if (event.key === 'Escape') setOpen(false) }} placeholder="Find a source or host" aria-label="Find a source or host" className="h-8 w-56 max-w-full pl-8 text-[13px]" />
+    {open && found.length > 0 && <div role="listbox" className="absolute top-full left-0 z-30 mt-2 grid w-80 max-w-[calc(100vw-3rem)] rounded-lg border bg-popover p-1 shadow-md">
       {found.map(node => <button type="button" role="option" aria-selected={false} key={node.id} onMouseDown={event => event.preventDefault()} onClick={() => pick(node)} className="flex items-center gap-2.5 rounded px-2 py-1.5 text-left text-[13px] hover:bg-accent">
         <NodeIcon node={node} size={18} />
         <span className="min-w-0 flex-1 truncate">{labelOf(node)}</span>
@@ -332,7 +320,7 @@ function SourceCard({ node, view, nodes, onJump }: { node: Extract<GraphNode, { 
 /** The top of a node's card: what it is, its mark and name, its numbers, and where it lives. */
 function CardHeader({ eyebrow, tone = 'text-muted-foreground', icon, title, href, children }: { eyebrow: string; tone?: string; icon: ReactNode; title: string; href?: string; children: ReactNode }) {
   return <div className="grid gap-3.5 border-b px-6 pt-6 pb-5">
-    <span className={`text-[11px] font-semibold uppercase tracking-[0.08em] ${tone}`}>{eyebrow}</span>
+    <span className={`text-xs font-medium ${tone}`}>{eyebrow}</span>
     <SheetTitle className="flex items-center gap-3 font-serif text-[30px] leading-8 font-normal">{icon}<span className="min-w-0 truncate">{title}</span></SheetTitle>
     <SheetDescription className="text-[13px]">{children}</SheetDescription>
     {href && <a href={href} target="_blank" rel="noreferrer" className="inline-flex max-w-full items-center gap-1.5 truncate font-mono text-xs text-muted-foreground hover:underline"><ExternalLink className="size-3 shrink-0" />{href}</a>}

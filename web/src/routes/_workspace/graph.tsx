@@ -13,6 +13,7 @@ export const Route = createFileRoute('/_workspace/graph')({
   search: { middlewares: [stripSearchParams(defaults)] },
   loaderDeps: ({ search }) => search,
   loader: ({ context: { queryClient }, deps }) => queryClient.ensureQueryData(queries.graph({ min_pages: deps.min, hide_refused: deps.refused })),
+  staticData: { layout: 'canvas' },
   pendingComponent: GraphSkeleton,
   component: GraphPage,
 })

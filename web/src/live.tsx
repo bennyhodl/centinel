@@ -129,7 +129,7 @@ export function LiveRun({ id, initialRun, embedded, preview, actions, onDismiss,
   return <section aria-live="polite" className={`mb-6 grid gap-5 rounded-xl border p-6 ${running ? 'border-flame-line bg-flame-wash' : failed ? 'border-destructive-line bg-background' : 'bg-background'}`}>
     <div className="flex flex-wrap items-start justify-between gap-6">
       <div className="grid min-w-0 flex-1 gap-1.5">
-        <span className={`inline-flex items-center gap-2 text-xs font-semibold uppercase tracking-[0.08em] ${state.tone}`}>{state.mark}{state.text} · {facts}</span>
+        <span className={`inline-flex items-center gap-2 text-xs font-medium ${state.tone}`}>{state.mark}<span className="first-letter:uppercase">{state.text}</span><span className="font-normal text-muted-foreground">{facts}</span></span>
         <h2 className="text-[22px] leading-7 font-semibold tracking-[-0.01em]">{asked(run)}</h2>
         <span className="text-sm text-muted-foreground">{covered(run)}{run.scope ? ` · ${plural(total, 'document')}` : ''} · {plural(run.questions.length, 'question')} · {run.model} · as of {run.evaluation_date}{run.continue_from ? ' · continues an earlier run' : ''}</span>
         {embedded && <span className="font-mono text-xs text-muted-foreground">{run.id}</span>}
@@ -197,7 +197,7 @@ function Legend({ colour, count, label, onClick }: { colour: string; count: numb
 
 function Ledger({ title, empty, children }: { title: string; empty: string; children: ReactNode[] }) {
   return <div className="grid content-start gap-1">
-    <span className="mb-1 text-[11px] font-semibold uppercase tracking-[0.08em] text-muted-foreground">{title}</span>
+    <span className="mb-1 text-xs font-medium text-muted-foreground">{title}</span>
     <ul className="grid text-xs [&_li]:flex [&_li]:min-w-0 [&_li]:items-center [&_li]:gap-2 [&_li]:border-b [&_li]:py-1.5">
       {children}
       {!children.length && <li className="text-muted-foreground">{empty}</li>}

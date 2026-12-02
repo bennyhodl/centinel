@@ -128,7 +128,7 @@ const toneInk = { ok: 'text-moss', warn: 'text-flame-ink', bad: 'text-destructiv
 function VerdictBlock({ verdict }: { verdict: Verdict }) {
   const Mark = verdict.tone === 'ok' ? Check : X
   return <div className="grid gap-2">
-    <div className={cn('flex items-center gap-2 text-xs font-semibold uppercase tracking-[0.08em]', toneInk[verdict.tone])}><Mark className="size-3.5" />{verdict.label}</div>
+    <div className={cn('flex items-center gap-2 text-xs font-medium', toneInk[verdict.tone])}><Mark className="size-3.5" />{verdict.label}</div>
     <h2 className="text-[26px] leading-8 font-semibold tracking-[-0.015em]">{verdict.headline}.</h2>
     {verdict.findings.map((finding, i) => <p key={i} className="text-sm text-ink-soft">{finding}</p>)}
   </div>
@@ -144,7 +144,7 @@ const restsOnStyle = {
 
 function Timeline({ entries, tone }: { entries: Entry[]; tone: Verdict['tone'] }) {
   return <section className="rounded-[10px] bg-canvas py-2 shadow-[inset_0_0_0_1px_var(--rule)]">
-    <div className="border-b px-5 pt-2.5 pb-3 text-[11px] font-semibold uppercase tracking-[0.08em] text-muted-foreground">What happened, in order</div>
+    <div className="border-b px-5 pt-2.5 pb-3 text-xs font-medium text-muted-foreground">What happened, in order</div>
     {entries.map((entry, i) => entry.type === 'request'
       ? <RequestRow key={i} entry={entry} tone={tone} />
       : <DecisionRows key={i} decisions={entry.decisions} />)}
@@ -232,11 +232,11 @@ export function InvestigateSkeleton({ address = '', status }: { address?: string
     <div aria-busy className="grid items-start gap-10 lg:grid-cols-[minmax(0,1fr)_320px]">
       <div className="grid gap-6">
         <div className="grid gap-2">
-          <span className="text-xs font-semibold uppercase tracking-[0.08em]"><Skeleton mask="Not recognised" /></span>
+          <span className="text-xs font-medium"><Skeleton mask="Not recognised" /></span>
           <h2 className="text-[26px] leading-8 font-semibold tracking-[-0.015em]"><Skeleton mask="Nothing recognises it: a crawl would collect 4,260+ addresses" /></h2>
         </div>
         <section className="rounded-[10px] bg-canvas py-2 shadow-[inset_0_0_0_1px_var(--rule)]">
-          <div className="border-b px-5 pt-2.5 pb-3 text-[11px] font-semibold uppercase tracking-[0.08em] text-muted-foreground">What happened, in order</div>
+          <div className="border-b px-5 pt-2.5 pb-3 text-xs font-medium text-muted-foreground">What happened, in order</div>
           {Array.from({ length: 5 }, (_, i) => <div key={i} className="flex gap-4 px-5 py-3">
             <span className="w-12 shrink-0 font-mono text-xs leading-[22px]"><Skeleton mask="+0.00" /></span>
             <div className="grid min-w-0 flex-1 gap-1">

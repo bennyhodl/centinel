@@ -13,13 +13,13 @@ model thought that day.
 
 ## The quick way
 
-The workspace's **Connect** page shows the exact command for **Claude Code**, **Claude
+**Agents** in the workspace's sidebar opens on **Connect**, which shows the exact command for **Claude Code**, **Claude
 Desktop** and **Cursor**, with this server's address filled in and a copy button, and lists
 the tools it will give the client. The address is the one the server publishes:
 `CENTINEL_PUBLIC_URL` when it sits behind another address, its tailnet address under
 `serve --tailscale`, and the page's own host otherwise.
 
-The **Skills** page shows `npx skills add bennyhodl/centinel`, which installs the skills in
+Its **Skills** tab shows `npx skills add bennyhodl/centinel`, which installs the skills in
 `contrib/skills/`. A skill teaches an agent a whole job. Today there is one, **Sherlock**:
 name a city, county or region, and it finds the NGOs, grant makers, quasi-public bodies and
 contract vendors tied to its government that no page in the corpus links to, and writes them

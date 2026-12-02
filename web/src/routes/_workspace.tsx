@@ -1,12 +1,11 @@
-import { useEffect, useState, type ReactNode } from 'react'
-import { createFileRoute, Link, Navigate, Outlet, redirect, useLocation } from '@tanstack/react-router'
+import { useEffect, useLayoutEffect, useState, type CSSProperties, type ReactNode } from 'react'
+import { createFileRoute, Link, Navigate, Outlet, redirect, useLocation, useMatches } from '@tanstack/react-router'
 import { useQuery } from '@tanstack/react-query'
-import { Activity, BookOpen, BookUser, CalendarClock, ChevronsUpDown, CircleDollarSign, Download, Eye, FlaskConical, Globe, History, LogOut, Moon, Plug, Search, ShieldCheck, Sparkles, Sun, Users, Waypoints, Wrench } from 'lucide-react'
+import { Activity, BookOpen, BookUser, CalendarClock, ChevronsUpDown, CircleDollarSign, FlaskConical, Globe, History, ListChecks, LogOut, Moon, Plug, ScanEye, Search, ShieldCheck, Sun, Users, Waypoints } from 'lucide-react'
 import { signOut } from '../auth'
 import { queries } from '../queries'
 import { JobDrawerProvider, WorkingNow, useJobEvents } from '../jobs'
 import { ActivityBar, PagePending } from '../feedback'
-import { quotes } from '../quotes'
 import { number } from '../format'
 import { useTheme } from '../theme'
 import { handle, Portrait } from '../ui'
@@ -53,69 +52,59 @@ function Shell({ account }: { account: Account }) {
   useJobEvents(admin)
   const serverVersion = system.data?.version
   const stale = Boolean(serverVersion && serverVersion !== __CENTINEL_VERSION__)
-  const at = (path: string) => pathname === path
+  // A destination is lit on its own page and on every page reached from it.
+  const at = (...paths: string[]) => paths.some(path => pathname === path || pathname.startsWith(`${path}/`))
 
   return <JobDrawerProvider>
     <ActivityBar />
     <Frame nav={<>
-      <NavGroup label="Archive">
-        <NavItem active={at('/')} label="Search" count={counts && number(counts.documents)}>
+      <NavGroup>
+        <NavItem active={pathname === '/' || at('/document')} label="Search">
           <Link to="/" search={{}}><Search /><span>Search</span></Link>
         </NavItem>
         <NavItem active={at('/graph')} label="Graph">
           <Link to="/graph" search={{}} preload={false}><Waypoints /><span>Graph</span></Link>
         </NavItem>
-        <NavItem active={pathname.startsWith('/rolodex')} label="Rolodex">
+        <NavItem active={at('/rolodex')} label="Rolodex">
           <Link to="/rolodex" search={{}} preload={false}><BookUser /><span>Rolodex</span></Link>
         </NavItem>
       </NavGroup>
-      {admin && <NavGroup label="Admin">
-        <NavItem active={pathname.startsWith('/sources')} label="Sources" count={counts?.sources != null ? number(counts.sources) : undefined}>
+      {admin && <NavGroup label="Collect">
+        <NavItem active={at('/sources', '/ingest')} label="Sources">
           <Link to="/sources"><Globe /><span>Sources</span></Link>
         </NavItem>
         <NavItem active={at('/schedules')} label="Schedules">
           <Link to="/schedules"><CalendarClock /><span>Schedules</span></Link>
         </NavItem>
-        <NavItem active={at('/history')} label="Collection history">
-          <Link to="/history" search={{ source: '', schedule: '', outcome: '', page: 1, run: '' }}><History /><span>Collection history</span></Link>
-        </NavItem>
-        <NavItem active={at('/ingest')} label="Ingest URLs">
-          <Link to="/ingest"><Download /><span>Ingest URLs</span></Link>
-        </NavItem>
-        <NavItem active={at('/classifiers')} label="Classify" count={counts && number(counts.questions)}>
-          <Link to="/classifiers"><FlaskConical /><span>Classify</span></Link>
-        </NavItem>
-        <NavItem active={at('/runs')} label="Classifier runs" count={runningCount ? <LivePill>{runningCount} live</LivePill> : counts?.runs != null ? number(counts.runs) : undefined}>
-          <Link to="/runs" search={{ run: '', page: 1, outcome: '' }}><History /><span>Classifier runs</span></Link>
-        </NavItem>
-        <NavItem active={at('/review')} label="Review" count={counts?.review_band ? <span className="font-semibold text-flame-ink">{number(counts.review_band)}</span> : undefined}>
-          <Link to="/review" preload={false}><Eye /><span>Review</span></Link>
-        </NavItem>
-        <NavItem active={at('/system')} label="Health">
-          <Link to="/system" preload={false}><Activity /><span>Health</span></Link>
-        </NavItem>
-        <NavItem active={at('/maintenance')} label="Maintenance">
-          <Link to="/maintenance" search={{}}><Wrench /><span>Maintenance</span></Link>
-        </NavItem>
-        <NavItem active={at('/spend')} label="Spend">
-          <Link to="/spend" search={{ metric: 'cost', days: 30 }} preload={false}><CircleDollarSign /><span>Spend</span></Link>
-        </NavItem>
-        <NavItem active={at('/admin')} label="Accounts">
-          <Link to="/admin"><Users /><span>Accounts</span></Link>
+        <NavItem active={at('/history')} label="History">
+          <Link to="/history" search={{ source: '', schedule: '', outcome: '', page: 1, run: '' }}><History /><span>History</span></Link>
         </NavItem>
       </NavGroup>}
-      <NavGroup label="Agent">
-        <NavItem active={at('/connect')} label="Connect" count={<span className="inline-flex items-center gap-1.5"><span className="size-1.5 rounded-full bg-moss" />MCP</span>}>
-          <Link to="/connect"><Plug /><span>Connect</span></Link>
+      {admin && <NavGroup label="Classify">
+        <NavItem active={at('/classifiers')} label="Classifiers">
+          <Link to="/classifiers"><FlaskConical /><span>Classifiers</span></Link>
         </NavItem>
-        <NavItem active={at('/skills')} label="Skills" count="1">
-          <Link to="/skills"><Sparkles /><span>Skills</span></Link>
+        <NavItem active={at('/runs')} label="Runs" count={runningCount ? <LivePill>{runningCount} live</LivePill> : undefined}>
+          <Link to="/runs" search={{ run: '', page: 1, outcome: '' }}><ListChecks /><span>Runs</span></Link>
+        </NavItem>
+        <NavItem active={at('/review')} label="Review" count={counts?.review_band ? number(counts.review_band) : undefined}>
+          <Link to="/review" preload={false}><ScanEye /><span>Review</span></Link>
+        </NavItem>
+      </NavGroup>}
+      <NavGroup label={admin ? 'System' : undefined}>
+        {admin && <NavItem active={at('/system', '/maintenance')} label="Health">
+          <Link to="/system" preload={false}><Activity /><span>Health</span></Link>
+        </NavItem>}
+        {admin && <NavItem active={at('/spend')} label="Spend">
+          <Link to="/spend" search={{ metric: 'cost', days: 30 }} preload={false}><CircleDollarSign /><span>Spend</span></Link>
+        </NavItem>}
+        <NavItem active={at('/connect', '/skills')} label="Agents">
+          <Link to="/connect"><Plug /><span>Agents</span></Link>
         </NavItem>
       </NavGroup>
     </>} footer={<>
       {admin && <WorkingNow />}
-      <Quote />
-      <SidebarMenu className="-mx-1"><AccountMenu account={account} /></SidebarMenu>
+      <SidebarMenu><AccountMenu account={account} /></SidebarMenu>
     </>}>
       {stale && <Alert className="mb-6"><ShieldCheck /><AlertTitle>Server is v{serverVersion}</AlertTitle><AlertDescription>This page is v{__CENTINEL_VERSION__}. Stop the old `centinel web` and start it again, then reload.</AlertDescription></Alert>}
       <Outlet />
@@ -123,31 +112,55 @@ function Shell({ account }: { account: Account }) {
   </JobDrawerProvider>
 }
 
+/** Whether the rail was left open, as the sidebar itself remembers it. Open until told otherwise. */
+const railLeftOpen = () => !document.cookie.split('; ').includes('sidebar_state=false')
+
 /**
- * The workspace's chrome: the rail and the card a page sits in. The shell fills it once the
- * account is read; until then its skeleton does, so nothing moves when the account lands.
+ * The workspace's chrome: the rail, and the panel a page sits in. The shell fills it once
+ * the account is read; until then its skeleton does, so nothing moves when the account lands.
+ *
+ * The panel owns every page's measure, so pages line up with each other: a wide column for
+ * lists and tables, a narrow one for forms and reading, and for a canvas the whole panel.
+ * A route asks for the last two with `staticData.layout`. `--panel-h` is the panel's
+ * height and `--page-y` its vertical padding, for a page that must fit one screen.
  */
 function Frame({ nav, footer, children }: { nav?: ReactNode; footer: ReactNode; children: ReactNode }) {
-  return <SidebarProvider defaultOpen={false} className="bg-ground">
-    <Sidebar variant="floating" collapsible="icon">
-      <SidebarHeader className="px-3 pt-4 pb-2">
-        <div className="flex items-center gap-3 px-1 group-data-[collapsible=icon]:flex-col group-data-[collapsible=icon]:px-0">
-          <img src={crest} alt="" className="size-11 shrink-0 rounded-md border border-foreground object-cover group-data-[collapsible=icon]:size-8" />
-          <div className="grid flex-1 group-data-[collapsible=icon]:hidden">
-            <span className="font-display text-[22px] leading-6 tracking-[0.08em]">Centinel</span>
-            <span className="text-[11px] text-muted-foreground">v{__CENTINEL_VERSION__}</span>
-          </div>
-          <SidebarTrigger className="size-7 self-start text-muted-foreground group-data-[collapsible=icon]:self-center" />
+  const layout = useMatches({ select: matches => matches.map(match => match.staticData.layout).filter(Boolean).at(-1) })
+  // The first paint is drawn at build time, with the rail open. What this browser chose lands before it shows.
+  const [open, setOpen] = useState(true)
+  useLayoutEffect(() => setOpen(railLeftOpen()), [])
+  return <SidebarProvider open={open} onOpenChange={setOpen} className="bg-ground" style={{ '--sidebar-width': '14.5rem' } as CSSProperties}>
+    <Sidebar variant="inset" collapsible="icon">
+      <SidebarHeader className="px-2 pt-3 pb-1">
+        <div className="flex h-9 items-center gap-2.5 pl-1.5 group-data-[collapsible=icon]:h-auto group-data-[collapsible=icon]:flex-col group-data-[collapsible=icon]:gap-2 group-data-[collapsible=icon]:pl-0">
+          <img src={crest} alt="" className="size-7 shrink-0 rounded-md object-cover ring-1 ring-foreground/15" />
+          <span className="flex-1 font-display text-[19px] leading-none tracking-[0.08em] group-data-[collapsible=icon]:hidden">Centinel</span>
+          <SidebarTrigger className="size-7 text-muted-foreground" />
         </div>
       </SidebarHeader>
-      <SidebarContent>{nav}</SidebarContent>
-      <SidebarFooter className="gap-3 px-3 pb-3">{footer}</SidebarFooter>
+      <SidebarContent className="gap-0">{nav}</SidebarContent>
+      <SidebarFooter className="gap-1 p-2">{footer}</SidebarFooter>
     </Sidebar>
-    <SidebarInset className="min-w-0 bg-background md:my-2.5 md:mr-2.5 md:rounded-2xl md:border md:border-sidebar-border md:shadow-[0_1px_2px_rgba(26,23,18,0.06),0_8px_24px_rgba(26,23,18,0.05)]">
-      <div className="flex h-12 items-center px-4 md:hidden"><SidebarTrigger /></div>
-      <div className="min-w-0 px-5 py-6 [view-transition-name:page] md:px-10 md:py-8">{children}</div>
+    <CloseOnNavigate />
+    <SidebarInset className="min-w-0 bg-background [--page-x:1rem] [--page-y:1.25rem] [--panel-h:calc(100svh-3rem)] md:border md:border-sidebar-border md:shadow-[0_1px_2px_rgba(26,23,18,0.04)]! md:[--page-x:2.25rem] md:[--page-y:1.75rem] md:[--panel-h:calc(100svh-1rem-2px)]">
+      <div className="sticky top-0 z-20 flex h-12 items-center gap-2 border-b bg-background/90 px-2 backdrop-blur md:hidden">
+        <SidebarTrigger className="size-9" />
+        <img src={crest} alt="" className="size-6 rounded-[5px] object-cover ring-1 ring-foreground/15" />
+        <span className="font-display text-[17px] leading-none tracking-[0.08em]">Centinel</span>
+      </div>
+      {layout === 'canvas'
+        ? <div className="relative h-(--panel-h) overflow-hidden [view-transition-name:page] md:rounded-[inherit]">{children}</div>
+        : <div className={`mx-auto w-full min-w-0 px-(--page-x) py-(--page-y) [view-transition-name:page] ${layout === 'narrow' ? 'max-w-[820px]' : 'max-w-[1200px]'}`}>{children}</div>}
     </SidebarInset>
   </SidebarProvider>
+}
+
+/** On a phone the rail is a sheet over the page. Going somewhere puts it away. */
+function CloseOnNavigate() {
+  const { setOpenMobile } = useSidebar()
+  const pathname = useLocation({ select: location => location.pathname })
+  useEffect(() => setOpenMobile(false), [pathname, setOpenMobile])
+  return null
 }
 
 /**
@@ -155,58 +168,57 @@ function Frame({ nav, footer, children }: { nav?: ReactNode; footer: ReactNode; 
  * blank where the account sits, and the skeleton of the page being opened, if it has one.
  */
 function WorkspacePending() {
-  return <Frame footer={<SidebarMenu className="-mx-1"><SidebarMenuItem>
-    <SidebarMenuButton size="lg" disabled tooltip="Account" className="disabled:opacity-100">
-      <Skeleton className="size-8 shrink-0 rounded-full" />
-      <div className="grid flex-1 text-left leading-tight">
-        <span className="truncate font-semibold"><Skeleton mask="Archive reader" /></span>
-        <span className="truncate text-xs"><Skeleton mask="reader@example.org" /></span>
-      </div>
+  return <Frame footer={<SidebarMenu><SidebarMenuItem>
+    <SidebarMenuButton disabled tooltip="Account" className="h-9 disabled:opacity-100">
+      <Skeleton className="size-6 shrink-0 rounded-full" />
+      <span className="truncate text-[13px] font-medium"><Skeleton mask="Archive reader" /></span>
     </SidebarMenuButton>
   </SidebarMenuItem></SidebarMenu>}>
     <PagePending />
   </Frame>
 }
 
-function NavGroup({ label, children }: { label: string; children: ReactNode }) {
-  return <SidebarGroup className="py-1">
-    <SidebarGroupLabel className="text-[11px] font-semibold uppercase tracking-[0.08em] text-muted-foreground">{label}</SidebarGroupLabel>
-    <SidebarMenu>{children}</SidebarMenu>
+function NavGroup({ label, children }: { label?: string; children: ReactNode }) {
+  return <SidebarGroup className="px-2 py-1.5">
+    {label && <SidebarGroupLabel className="h-7 px-2 text-[11px] font-medium text-muted-foreground/80">{label}</SidebarGroupLabel>}
+    <SidebarMenu className="gap-px">{children}</SidebarMenu>
   </SidebarGroup>
 }
 
 function NavItem({ active, label, count, children }: { active: boolean; label: string; count?: ReactNode; children: ReactNode }) {
   return <SidebarMenuItem>
-    <SidebarMenuButton asChild isActive={active} tooltip={label} className="h-9 text-[14px] data-[active=true]:bg-background data-[active=true]:font-semibold data-[active=true]:shadow-[0_0_0_1px_var(--rule)]">{children}</SidebarMenuButton>
-    {count !== undefined && <SidebarMenuBadge className="top-2 font-mono text-xs font-normal text-muted-foreground">{count}</SidebarMenuBadge>}
+    <SidebarMenuButton asChild isActive={active} tooltip={label} className="h-8 gap-2.5 text-[13px] font-medium text-sidebar-foreground/70 [&>svg]:text-muted-foreground data-[active=true]:text-sidebar-foreground data-[active=true]:[&>svg]:text-sidebar-foreground">{children}</SidebarMenuButton>
+    {count !== undefined && <SidebarMenuBadge className="top-1.5 text-[11px] font-medium tabular-nums text-muted-foreground">{count}</SidebarMenuBadge>}
   </SidebarMenuItem>
 }
 
 /**
  * Who is signed in, and behind it everything about the workspace rather than the archive:
- * documentation, colour mode and signing out.
+ * accounts, documentation, colour mode and signing out.
  */
 function AccountMenu({ account }: { account: Account }) {
   const { isMobile } = useSidebar()
   const [theme, toggleTheme] = useTheme()
-  const who = <>
-    <Portrait account={account} className="size-8 text-base" />
-    <div className="grid flex-1 text-left leading-tight">
-      <span className="truncate font-semibold">{account.name}</span>
-      <span className="truncate text-xs text-muted-foreground">{handle(account)}</span>
-    </div>
-  </>
   return <SidebarMenuItem>
     <DropdownMenu>
       <DropdownMenuTrigger asChild>
-        <SidebarMenuButton size="lg" tooltip={account.name} className="data-[state=open]:bg-sidebar-accent data-[state=open]:text-sidebar-accent-foreground">
-          {who}<ChevronsUpDown className="ml-auto size-4" />
+        <SidebarMenuButton tooltip={account.name} className="h-9 gap-2.5 group-data-[collapsible=icon]:p-1! data-[state=open]:bg-sidebar-accent data-[state=open]:text-sidebar-accent-foreground">
+          <Portrait account={account} className="size-6 text-[13px]" />
+          <span className="flex-1 truncate text-[13px] font-medium">{account.name}</span>
+          <ChevronsUpDown className="size-3.5! text-muted-foreground" />
         </SidebarMenuButton>
       </DropdownMenuTrigger>
-      <DropdownMenuContent side={isMobile ? 'bottom' : 'right'} align="end" sideOffset={4} className="w-(--radix-dropdown-menu-trigger-width) min-w-56 rounded-lg">
-        <DropdownMenuLabel className="p-0 font-normal"><div className="flex items-center gap-2 px-1 py-1.5 text-sm">{who}</div></DropdownMenuLabel>
+      <DropdownMenuContent side={isMobile ? 'top' : 'right'} align="end" sideOffset={6} className="min-w-60 rounded-lg">
+        <DropdownMenuLabel className="p-0 font-normal"><div className="flex items-center gap-2.5 px-1.5 py-1.5 text-sm">
+          <Portrait account={account} className="size-8 text-base" />
+          <div className="grid flex-1 leading-tight">
+            <span className="truncate font-semibold">{account.name}</span>
+            <span className="truncate text-xs text-muted-foreground">{handle(account)}</span>
+          </div>
+        </div></DropdownMenuLabel>
         <DropdownMenuSeparator />
         <DropdownMenuGroup>
+          {account.role === 'admin' && <DropdownMenuItem asChild><Link to="/admin"><Users />Accounts</Link></DropdownMenuItem>}
           <DropdownMenuItem asChild><Link to="/docs/$" params={{ _splat: '' }}><BookOpen />Documentation</Link></DropdownMenuItem>
           {/* Kept open, so the page changes colour under the menu. */}
           <DropdownMenuItem onSelect={event => { event.preventDefault(); toggleTheme() }}>
@@ -214,27 +226,17 @@ function AccountMenu({ account }: { account: Account }) {
           </DropdownMenuItem>
         </DropdownMenuGroup>
         <DropdownMenuSeparator />
-        <DropdownMenuItem onSelect={signOut}><LogOut />Sign out</DropdownMenuItem>
+        <DropdownMenuItem onSelect={signOut}><LogOut />Sign out<span className="ml-auto font-mono text-[11px] text-muted-foreground">v{__CENTINEL_VERSION__}</span></DropdownMenuItem>
       </DropdownMenuContent>
     </DropdownMenu>
   </SidebarMenuItem>
 }
 
 function LivePill({ children }: { children: ReactNode }) {
-  return <span className="inline-flex items-center gap-1.5 rounded-full bg-flame-soft px-2 py-0.5 font-sans text-[11px] font-semibold text-flame-ink"><span className="size-1.5 rounded-full bg-flame shadow-[0_0_0_3px_var(--flame-halo)]" />{children}</span>
+  return <span className="inline-flex items-center gap-1.5 text-flame-ink"><span className="size-1.5 rounded-full bg-flame shadow-[0_0_0_3px_var(--flame-halo)]" />{children}</span>
 }
 
-/**
- * One of the Founders, a different one each time the page loads. Chosen after mount: the
- * shell is rendered once at build time, and a pick made there would disagree with the
- * browser's.
- */
-function Quote() {
-  const [quote, setQuote] = useState<(typeof quotes)[number]>()
-  useEffect(() => setQuote(quotes[Math.floor(Math.random() * quotes.length)]), [])
-  if (!quote) return null
-  return <figure className="grid gap-1.5 border-t px-1 pt-3 group-data-[collapsible=icon]:hidden">
-    <blockquote className="font-serif text-[14px] leading-[19px] italic text-ink-soft">“{quote.text}”</blockquote>
-    <figcaption className="text-[11px] text-muted-foreground">{quote.who}, {quote.where}</figcaption>
-  </figure>
+declare module '@tanstack/react-router' {
+  /** The measure a page is set to. `narrow` is a form or something read; `canvas` takes the whole panel, one screen tall. Wide when unsaid. */
+  interface StaticDataRouteOption { layout?: 'narrow' | 'canvas' }
 }

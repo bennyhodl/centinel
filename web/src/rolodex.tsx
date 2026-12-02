@@ -21,10 +21,10 @@ const listDetail = 'The people this archive names by linking to them. Open a nam
 const EVERY = 'all'
 
 /** A source's chip, the same slate mark a search result wears. */
-const chip = 'inline-flex items-center gap-1.5 rounded-full bg-slate-soft py-0.5 pr-2 pl-1.5 text-xs font-medium text-slate shadow-[inset_0_0_0_1px_var(--slate-line)]'
+const chip = 'inline-flex items-center gap-1.5 rounded-full bg-muted py-0.5 pr-2 pl-1.5 text-xs text-foreground/80'
 
-/** The small uppercase label the column heads and section rules share. */
-const caps = 'text-[11px] font-semibold uppercase tracking-[0.08em] text-muted-foreground'
+/** The quiet label the column heads share with the section rules. */
+const caps = 'text-xs font-medium text-muted-foreground'
 
 // ── the list ─────────────────────────────────────────────────────────────────
 
@@ -46,24 +46,24 @@ export function RolodexPage() {
 
   const data = list.data
   return <>
-    <PageHeader title="Rolodex" detail={listDetail} />
-    <div className="grid max-w-5xl gap-7">
+    <PageHeader title="Rolodex" hint={listDetail} detail={data ? plural(data.matched, 'name') : undefined}>
       <Controls>
-        <div className="relative min-w-64 flex-1">
-          <Search className="pointer-events-none absolute top-1/2 left-3.5 size-4 -translate-y-1/2 text-muted-foreground" />
-          <Input value={typed} onChange={event => setDraft(event.target.value)} placeholder="Search a name" aria-label="Search a name" className="h-10 bg-background pl-10 text-[15px]" />
+        <div className="relative min-w-0 flex-1 sm:w-64 sm:flex-none">
+          <Search className="pointer-events-none absolute top-1/2 left-2.5 size-4 -translate-y-1/2 text-muted-foreground" />
+          <Input value={typed} onChange={event => setDraft(event.target.value)} placeholder="Search a name" aria-label="Search a name" className="pl-8" />
         </div>
         <Select value={search.source || EVERY} onValueChange={value => void navigate({ search: previous => ({ ...previous, source: value === EVERY ? '' : value }), replace: true })}>
-          <SelectTrigger className="w-full bg-background data-[size=default]:h-10 sm:w-52" aria-label="Source"><SelectValue /></SelectTrigger>
+          <SelectTrigger className="w-40 shrink-0 sm:w-48" aria-label="Source"><SelectValue /></SelectTrigger>
           <SelectContent>
             <SelectItem value={EVERY}>All sources</SelectItem>
             {Object.keys(sources.data ?? {}).sort().map(source => <SelectItem key={source} value={source}><SourceIcon source={source} size={14} />{source}</SelectItem>)}
           </SelectContent>
         </Select>
       </Controls>
-
+    </PageHeader>
+    <div className="grid grid-cols-1 gap-7">
       <section className="grid">
-        <ListHead count={data ? plural(data.matched, 'name') : <Skeleton mask="412 names" />} />
+        <ListHead />
         {list.error && <ErrorBox error={list.error} />}
         {data?.people.map(person => <PersonRow key={person.key} person={person} />)}
         {data && !data.people.length && <Nobody>
@@ -83,34 +83,31 @@ export function RolodexPage() {
   </>
 }
 
-/** The search box and the source filter on one soft shelf above the list. */
+/** The search box and the source filter, beside the page's title. */
 function Controls({ children }: { children: ReactNode }) {
-  return <div className="flex flex-wrap gap-2 rounded-xl bg-parchment p-2 shadow-[inset_0_0_0_1px_var(--rule)]">{children}</div>
+  return <div className="flex w-full items-center gap-2 sm:w-auto">{children}</div>
 }
 
-/** The column heads over the list, with the count where the first head would be. */
-function ListHead({ count }: { count: ReactNode }) {
-  return <div className={`flex h-8 items-center gap-6 border-b border-foreground ${caps}`}>
-    <span className="flex-1">{count}</span>
-    <span className="hidden w-72 sm:block">Sources</span>
+/** The column heads over the list. */
+function ListHead() {
+  return <div className={`flex h-9 items-center gap-6 border-b ${caps}`}>
+    <span className="flex-1">Name</span>
+    <span className="hidden w-80 sm:block">Sources</span>
     <span className="w-16 text-right">Pages</span>
   </div>
 }
 
 function PersonRow({ person }: { person: RolodexListed }) {
   const ids = [...person.emails, ...person.profiles]
-  return <div className="group relative flex flex-wrap items-center gap-x-6 gap-y-2 border-b py-3.5 hover:bg-hover sm:flex-nowrap">
-    <span className="grid min-w-0 flex-1 basis-[calc(100%-5.5rem)] gap-1 sm:basis-0">
-      <Link to="/rolodex/$name" params={{ name: person.name }} className="w-fit max-w-full truncate text-[15px] leading-5 font-semibold after:absolute after:inset-0 group-hover:underline group-hover:underline-offset-4">{person.name}</Link>
+  return <div className="group relative flex flex-wrap items-center gap-x-6 gap-y-2 border-b py-3 hover:bg-hover sm:flex-nowrap">
+    <span className="grid min-w-0 flex-1 basis-[calc(100%-5.5rem)] gap-0.5 sm:basis-0">
+      <Link to="/rolodex/$name" params={{ name: person.name }} className="w-fit max-w-full truncate text-sm leading-5 font-medium after:absolute after:inset-0">{person.name}</Link>
       {ids.length
         ? <span className="truncate font-mono text-xs text-muted-foreground">{ids.join('  ·  ')}</span>
         : person.links > 0 && <span className="truncate text-xs text-muted-foreground">{plural(person.links, 'page about them', 'pages about them')}</span>}
     </span>
-    <span className="order-3 flex w-full flex-wrap gap-1.5 sm:order-2 sm:w-72">{sourceChips(person.sources)}</span>
-    <span className="order-2 grid w-16 text-right tabular-nums sm:order-3">
-      <b className="text-lg leading-6 font-semibold">{number(person.pages)}</b>
-      <span className="text-[11px] text-muted-foreground">{person.pages === 1 ? 'page' : 'pages'}</span>
-    </span>
+    <span className="order-3 flex w-full flex-wrap gap-1.5 sm:order-2 sm:w-80">{sourceChips(person.sources)}</span>
+    <span className="order-2 w-16 text-right text-[13px] tabular-nums text-muted-foreground sm:order-3">{number(person.pages)}</span>
   </div>
 }
 
@@ -120,18 +117,19 @@ function sourceChips(sources: Record<string, number>) {
 
 export function RolodexSkeleton() {
   return <>
-    <PageHeader title="Rolodex" detail={listDetail} />
-    <div aria-busy className="grid max-w-5xl gap-7">
+    <PageHeader title="Rolodex" hint={listDetail} detail=" ">
       <Controls>
-        <div className="relative min-w-64 flex-1"><Search className="pointer-events-none absolute top-1/2 left-3.5 size-4 -translate-y-1/2 text-muted-foreground" /><Input disabled placeholder="Search a name" className="h-10 bg-background pl-10 text-[15px]" /></div>
-        <Skeleton className="h-10 w-full rounded-md sm:w-52" />
+        <div className="relative min-w-0 flex-1 sm:w-64 sm:flex-none"><Search className="pointer-events-none absolute top-1/2 left-2.5 size-4 -translate-y-1/2 text-muted-foreground" /><Input disabled placeholder="Search a name" className="pl-8" /></div>
+        <Skeleton className="h-9 w-40 shrink-0 rounded-md sm:w-48" />
       </Controls>
+    </PageHeader>
+    <div aria-busy className="grid grid-cols-1 gap-7">
       <section className="grid">
-        <ListHead count={<Skeleton mask="412 names" />} />
-        {Array.from({ length: 6 }, (_, i) => <div key={i} className="flex items-center gap-6 border-b py-3.5">
-          <span className="grid flex-1 gap-1"><span className="text-[15px] leading-5"><Skeleton mask="Guido Maniscalco" /></span><span className="font-mono text-xs"><Skeleton mask="guido.maniscalco@tampagov.net" /></span></span>
-          <span className="hidden w-72 sm:block"><Skeleton className="h-5 w-20 rounded-full" /></span>
-          <span className="grid w-16 text-right"><span className="text-lg leading-6"><Skeleton mask="12" /></span><span className="text-[11px]"><Skeleton mask="pages" /></span></span>
+        <ListHead />
+        {Array.from({ length: 6 }, (_, i) => <div key={i} className="flex items-center gap-6 border-b py-3">
+          <span className="grid flex-1 gap-0.5"><span className="text-sm leading-5"><Skeleton mask="Guido Maniscalco" /></span><span className="font-mono text-xs"><Skeleton mask="guido.maniscalco@tampagov.net" /></span></span>
+          <span className="hidden w-80 sm:block"><Skeleton className="h-5 w-20 rounded-full" /></span>
+          <span className="w-16 text-right text-[13px]"><Skeleton mask="12" /></span>
         </div>)}
       </section>
     </div>
@@ -181,17 +179,17 @@ export function PersonPage({ name }: { name: string }) {
 
   return <>
     <PageHeader eyebrow={<Back />} title={person?.name ?? name} detail={summary} />
-    <div className="grid max-w-5xl grid-cols-1 gap-10 md:grid-cols-[1.35fr_1fr]">
+    <div className="grid grid-cols-1 gap-10 md:grid-cols-[minmax(0,1.35fr)_minmax(0,1fr)]">
       <div className="grid min-w-0 grid-cols-1 content-start gap-10">
         {sources.length > 0 && <PersonGraph show={show.data} />}
         <Section title="Sources" aside={sources.length ? 'every one the name comes up in' : undefined}>
           {sources.map(appearance => {
             const pages = person?.sources[appearance.source]
             return <div key={appearance.source} className="grid gap-2 border-b py-4">
-              <div className="flex items-center gap-3">
+              <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
                 <SourceIcon source={appearance.source} size={22} className="text-xs" />
-                <b className="text-[15px] font-semibold">{appearance.source}</b>
-                <span className="ml-auto text-right text-xs text-muted-foreground">{howNamed(appearance, plural)}</span>
+                <b className="text-sm font-medium">{appearance.source}</b>
+                <span className="text-xs text-muted-foreground sm:ml-auto sm:text-right">{howNamed(appearance, plural)}</span>
               </div>
               {pages && <div className="ml-[34px] grid gap-1">
                 {pages.examples.map(address => <a key={address} href={address} target="_blank" rel="noreferrer" className="group inline-flex max-w-full items-center gap-1.5 font-mono text-xs text-ink-soft hover:underline hover:underline-offset-4"><span className="truncate">{address.replace(/^https?:\/\//, '')}</span><ExternalLink className="size-3 shrink-0 text-muted-foreground opacity-0 transition-opacity duration-(--motion-micro) group-hover:opacity-100" /></a>)}
@@ -233,7 +231,7 @@ export function PersonPage({ name }: { name: string }) {
 export function PersonSkeleton({ name }: { name: string }) {
   return <div aria-busy>
     <PageHeader eyebrow={<Back />} title={name} />
-    <div className="grid max-w-5xl grid-cols-1 gap-10 md:grid-cols-[1.35fr_1fr]">
+    <div className="grid grid-cols-1 gap-10 md:grid-cols-[minmax(0,1.35fr)_minmax(0,1fr)]">
       <div className="grid min-w-0 grid-cols-1 content-start gap-10">
       <div className={`${frame} grid place-items-center`}>
         <svg viewBox="0 0 320 200" className="w-72 opacity-60" aria-hidden>
