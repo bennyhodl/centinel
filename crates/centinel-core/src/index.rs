@@ -1506,7 +1506,7 @@ mod tests {
             let short = &placements.documents[placements.pairs[at].1 as usize];
             assert_eq!(
                 idx.chunk_hashes_of(short).unwrap(),
-                [tiny.chunk_hash.clone()],
+                std::slice::from_ref(&tiny.chunk_hash),
                 "one chunk in the short document"
             );
         }
