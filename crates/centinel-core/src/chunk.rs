@@ -526,7 +526,7 @@ mod tests {
         }
         let mut seen = 0;
         for slice in HashSlice::all() {
-            let n: usize = db
+            let n: i64 = db
                 .query_row(
                     &format!("SELECT COUNT(*) FROM t WHERE {}", slice.predicate("h")),
                     [],
@@ -535,7 +535,7 @@ mod tests {
                 .unwrap();
             seen += n;
         }
-        assert_eq!(seen, values.len());
+        assert_eq!(seen, values.len() as i64);
         let first: String = db
             .query_row(
                 &format!(

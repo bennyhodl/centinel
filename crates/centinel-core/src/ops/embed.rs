@@ -517,6 +517,7 @@ pub(crate) async fn embed_with(
             ));
         }
         report.batch = Some(batch);
+        progress.say(format!("slice {slice}: {} chunks to the model", todo.len()));
         let chunks_before = writer.chunks;
         let sending = Instant::now();
         let (writer, skipped) = run(
@@ -529,7 +530,6 @@ pub(crate) async fn embed_with(
                 batch,
                 in_flight: inference.embed.concurrency,
             },
-            slice,
             progress,
             cancel,
         )
@@ -1053,7 +1053,6 @@ async fn run(
     writer: Writer,
     todo: Vec<String>,
     shape: Pipeline,
-    slice: HashSlice,
     progress: &Progress,
     cancel: &Cancel,
 ) -> anyhow::Result<(Writer, Vec<Skipped>)> {
@@ -1061,7 +1060,7 @@ async fn run(
 
     let total = todo.len() as u64;
     let started = Instant::now();
-    progress.step(format!("slice {slice}: embedding"), 0, total);
+    progress.step("embedding", 0, total);
 
     // The reader owns the index: a SQLite connection does not share across threads, and
     // nothing else needs it once the work list exists.
@@ -1133,11 +1132,7 @@ async fn run(
                 }
                 let done = (sent + skipped.len()) as u64;
                 let rate = sent as f64 / started.elapsed().as_secs_f64().max(f64::EPSILON);
-                progress.step(
-                    format!("slice {slice}: embedding ({rate:.1}/sec)"),
-                    done,
-                    total,
-                );
+                progress.step(format!("embedding ({rate:.1}/sec)"), done, total);
             }
             Ok(())
         }
