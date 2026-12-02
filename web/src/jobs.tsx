@@ -1,12 +1,11 @@
-import { createContext, lazy, Suspense, useContext, useEffect, useState, type ReactNode } from 'react'
+import { useEffect } from 'react'
 import { useQuery, useQueryClient, type QueryKey } from '@tanstack/react-query'
+import { useNavigate } from '@tanstack/react-router'
 import { jobEventsUrl, type JobEvent, type JobState } from './api'
 import { activeJobs, foldJob, jobTitle } from './job-state'
 import { percent } from './format'
 import { queries } from './queries'
 import { SidebarMenu, SidebarMenuBadge, SidebarMenuButton, SidebarMenuItem } from '@/components/ui/sidebar'
-
-const JobDrawer = lazy(() => import('./job-drawer'))
 
 /**
  * Keeps the `jobs` cache current from the server's job stream. Mounted once, in the shell:
@@ -120,18 +119,10 @@ export function useJobs() {
   return useQuery(queries.jobs()).data ?? []
 }
 
-const OpenJob = createContext<(id: string) => void>(() => {})
-
-/** Opens one job in the drawer, from any page: a page that starts a job shows it this way. */
-export const useOpenJob = () => useContext(OpenJob)
-
-/** The one job drawer. Mounted once, in the shell, around everything that can open it. */
-export function JobDrawerProvider({ children }: { children: ReactNode }) {
-  const [id, setId] = useState('')
-  return <OpenJob.Provider value={setId}>
-    {children}
-    {id && <Suspense fallback={null}><JobDrawer id={id} onClose={() => setId('')} /></Suspense>}
-  </OpenJob.Provider>
+/** Opens one job, from any page: a page that starts a job goes to it this way. */
+export function useOpenJob() {
+  const navigate = useNavigate()
+  return (id: string) => void navigate({ to: '/jobs/$id', params: { id } })
 }
 
 /**

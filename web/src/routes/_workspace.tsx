@@ -4,7 +4,7 @@ import { useQuery } from '@tanstack/react-query'
 import { Activity, BookOpen, BookUser, CalendarClock, ChevronsUpDown, CircleDollarSign, FlaskConical, Globe, History, ListChecks, LogOut, Moon, Plug, ScanEye, Search, ShieldCheck, Sun, Users, Waypoints } from 'lucide-react'
 import { signOut } from '../auth'
 import { queries } from '../queries'
-import { JobDrawerProvider, WorkingNow, useJobEvents } from '../jobs'
+import { WorkingNow, useJobEvents } from '../jobs'
 import { ActivityBar, PagePending } from '../feedback'
 import { number } from '../format'
 import { useTheme } from '../theme'
@@ -55,7 +55,7 @@ function Shell({ account }: { account: Account }) {
   // A destination is lit on its own page and on every page reached from it.
   const at = (...paths: string[]) => paths.some(path => pathname === path || pathname.startsWith(`${path}/`))
 
-  return <JobDrawerProvider>
+  return <>
     <ActivityBar />
     <Frame nav={<>
       <NavGroup>
@@ -109,7 +109,7 @@ function Shell({ account }: { account: Account }) {
       {stale && <Alert className="mb-6"><ShieldCheck /><AlertTitle>Server is v{serverVersion}</AlertTitle><AlertDescription>This page is v{__CENTINEL_VERSION__}. Stop the old `centinel web` and start it again, then reload.</AlertDescription></Alert>}
       <Outlet />
     </Frame>
-  </JobDrawerProvider>
+  </>
 }
 
 /** Whether the rail was left open, as the sidebar itself remembers it. Open until told otherwise. */

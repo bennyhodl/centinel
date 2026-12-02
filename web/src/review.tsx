@@ -5,11 +5,11 @@ import { api, type Evaluation, type Question, type QuestionEvaluation, type Revi
 import { queries } from './queries'
 import { Button } from '@/components/ui/button'
 import { Skeleton } from '@/components/ui/skeleton'
-import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle, SheetTrigger } from '@/components/ui/sheet'
+import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle, DialogTrigger } from '@/components/ui/dialog'
 import { characters, number, plural, tail } from './format'
 import { isChoice } from './policy'
 import { type Answers, buildReview, decidingScore, modelAnswers, REVIEW_QUEUE, swipe, unsure } from './review-logic'
-import { DocumentLink, Empty, ErrorBox, PageHeader, SectionRule, shortSha, Spinner } from './ui'
+import { DocumentLink, Empty, ErrorBox, PageHeader, SectionHead, shortSha, Spinner } from './ui'
 
 const detail = 'See how the model read a document, and say where it is wrong.'
 
@@ -102,7 +102,7 @@ function Card({ candidate, questions, evaluation, busy, error, last, left, onSub
   const facts = [candidate.source, address(candidate.resource), text.data?.kind.toUpperCase(), characters(candidate.chars), shortSha(candidate.blob_sha)]
   return <div className="grid min-h-0 flex-1 items-stretch gap-10 xl:grid-cols-[minmax(0,1fr)_340px]">
     <article className="flex min-h-0 min-w-0 flex-col gap-3.5">
-      <header className="grid gap-1 border-b pb-3">
+      <header className="grid gap-1 pb-3">
         <h2 className="text-lg leading-6 font-semibold tracking-[-0.01em] wrap-anywhere [&_a]:hover:underline"><DocumentLink doc={candidate}>{candidate.title || tail(candidate.resource)}</DocumentLink></h2>
         <p className="flex flex-wrap items-center gap-x-2 text-xs text-muted-foreground">
           <span className="wrap-anywhere">{facts.filter(Boolean).join(' · ')}</span>
@@ -120,7 +120,7 @@ function Card({ candidate, questions, evaluation, busy, error, last, left, onSub
       </div>
     </article>
     <aside className="flex min-h-0 flex-col">
-      <SectionRule aside={`${number(left)} unreviewed`}>Model vs you</SectionRule>
+      <SectionHead aside={`${number(left)} unreviewed`}>Model vs you</SectionHead>
       <div className="-ml-3 min-h-0 flex-1 overflow-y-auto pl-3">
         {questions.map((question, index) => <Verdict key={question.id} question={question} candidate={candidate} answer={answers[question.id]} model={model[question.id]}
           agreement={evaluation?.questions.find(scored => scored.id === question.id)} active={index === active}
@@ -160,7 +160,7 @@ function Verdict({ question, candidate, answer, model, agreement, active, onPick
     : isChoice(question) ? `${top} ${odds(shown)}${doubt ? ' · unsure' : ''}`
     : `${odds(shown)} · ${doubt ? 'unsure' : model ? 'yes' : 'no'}`
   const disagree = answer != null && model != null && answer !== model
-  return <section onPointerDown={onPick} className={`relative grid gap-2.5 border-b border-rule py-4 ${active ? 'before:absolute before:inset-y-4 before:-left-3 before:w-0.5 before:rounded-full before:bg-flame' : ''}`}>
+  return <section onPointerDown={onPick} className={`relative grid gap-2.5 py-4 ${active ? 'before:absolute before:inset-y-4 before:-left-3 before:w-0.5 before:rounded-full before:bg-flame' : ''}`}>
     <div className="flex items-baseline justify-between gap-3">
       <h3 className="text-sm font-medium" title={question.instructions}>{label(question.id)}</h3>
       <span className={`shrink-0 font-mono text-xs ${doubt ? 'font-medium text-flame-ink' : 'text-muted-foreground'}`}>{call}</span>
@@ -208,19 +208,19 @@ function address(resource: string) {
 /** How the model is doing against the people, from the same ledger the cards write. */
 function Agreement({ evaluation }: { evaluation: Evaluation }) {
   const percent = (value?: number | null) => value == null ? '—' : `${Math.round(value * 100)}%`
-  return <Sheet>
-    <SheetTrigger asChild><Button variant="outline" size="sm">Agreement · {plural(evaluation.reviews, 'review')}</Button></SheetTrigger>
-    <SheetContent side="right" className="flex w-full flex-col gap-0 p-0 sm:max-w-[720px]">
-      <SheetHeader className="border-b px-6 pt-6 pb-5">
-        <SheetTitle className="font-serif text-[30px] leading-8 font-normal">Agreement</SheetTitle>
-        <SheetDescription>{number(evaluation.reviews)} reviews of {number(evaluation.documents)} documents. `centinel evaluate` has the detail.</SheetDescription>
-      </SheetHeader>
+  return <Dialog>
+    <DialogTrigger asChild><Button variant="outline" size="sm">Agreement · {plural(evaluation.reviews, 'review')}</Button></DialogTrigger>
+    <DialogContent className="flex max-h-[85vh] flex-col gap-0 p-0 sm:max-w-3xl">
+      <DialogHeader className="px-6 pt-6 pb-4">
+        <DialogTitle>Agreement</DialogTitle>
+        <DialogDescription>{number(evaluation.reviews)} reviews of {number(evaluation.documents)} documents. `centinel evaluate` has the detail.</DialogDescription>
+      </DialogHeader>
       <div className="overflow-auto px-2"><Table className="[&_b]:block [&_b]:font-mono [&_b]:text-xs"><TableHeader><TableRow><TableHead>Question</TableHead><TableHead>Compared</TableHead><TableHead>Agree</TableHead><TableHead>Threshold</TableHead><TableHead>Would agree most at</TableHead><TableHead>Precision</TableHead><TableHead>Recall</TableHead></TableRow></TableHeader><TableBody>
         {evaluation.questions.map(question => <TableRow key={question.id}><TableCell><b>{question.id}</b><small className="text-muted-foreground">{question.kind}</small></TableCell><TableCell>{question.compared ? number(question.compared) : '—'}</TableCell><TableCell>{percent(question.agreement)}</TableCell><TableCell>{question.threshold.toFixed(2)}</TableCell><TableCell>{question.suggested_threshold == null ? '—' : question.suggested_threshold.toFixed(2)}</TableCell><TableCell>{percent(question.precision)}</TableCell><TableCell>{percent(question.recall)}</TableCell></TableRow>)}
       </TableBody></Table></div>
       {Object.keys(evaluation.proposed).length > 0 && <p className="border-t px-6 py-3 text-xs text-muted-foreground">Proposed tags: {Object.entries(evaluation.proposed).sort((a, b) => b[1] - a[1]).map(([name, count]) => `${name} ×${count}`).join(' · ')}</p>}
-    </SheetContent>
-  </Sheet>
+    </DialogContent>
+  </Dialog>
 }
 
 /** Review before its queue arrives: the real header, the document and its panel masked. */
@@ -229,15 +229,15 @@ export function ReviewSkeleton() {
     <PageHeader title="Review" hint={detail} />
     <div className="grid min-h-0 flex-1 gap-10 xl:grid-cols-[minmax(0,1fr)_340px]">
       <div className="grid content-start gap-3.5">
-        <div className="grid gap-1.5 border-b pb-3">
+        <div className="grid gap-1.5 pb-3">
           <Skeleton mask="Community Foundation Tampa Bay Speaker Series" className="text-lg font-semibold" />
           <Skeleton mask="cftampabay · /events/outstanding-speaker-series · HTML · 6.7k chars · 470278a" className="text-xs" />
         </div>
         {Array.from({ length: 8 }, (_, i) => <Skeleton key={i} className="h-4" />)}
       </div>
       <div className="grid content-start">
-        <SectionRule>Model vs you</SectionRule>
-        {Array.from({ length: 3 }, (_, i) => <div key={i} className="grid gap-2.5 border-b border-rule py-4"><Skeleton className="h-4 w-40" /><Skeleton className="h-1.5" /><Skeleton className="h-8" /></div>)}
+        <SectionHead>Model vs you</SectionHead>
+        {Array.from({ length: 3 }, (_, i) => <div key={i} className="grid gap-2.5 py-4"><Skeleton className="h-4 w-40" /><Skeleton className="h-1.5" /><Skeleton className="h-8" /></div>)}
       </div>
     </div>
   </div>

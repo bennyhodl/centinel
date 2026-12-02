@@ -4,6 +4,7 @@ import { Link } from '@tanstack/react-router'
 import { Download, Square } from 'lucide-react'
 import { api } from './api'
 import { queries } from './queries'
+import { SourcePicker } from './picker'
 import { useJobs, useOpenJob } from './jobs'
 import { BackToSources, ErrorBox, PageHeader, Spinner } from './ui'
 import { Button } from '@/components/ui/button'
@@ -48,11 +49,8 @@ export function Ingest() {
         {data && !data.sources.length && <p className="text-sm">Add a source on the <Link to="/sources" className="underline">Sources page</Link> before ingesting URLs.</p>}
         <form className="grid gap-5" onSubmit={event => { event.preventDefault(); if (!invalid && urls.length) ingest.mutate() }}>
           <Field>
-            <FieldLabel htmlFor="ingest-source">Source</FieldLabel>
-            <select id="ingest-source" required value={source} onChange={event => setSource(event.target.value)} className="h-9 w-full rounded-md border border-input bg-background px-2.5 text-sm shadow-xs focus-visible:outline-2 focus-visible:outline-ring">
-              <option value="">Choose an existing source</option>
-              {(data?.sources ?? []).map(source => <option key={source.id} value={source.id}>{source.id}</option>)}
-            </select>
+            <FieldLabel>Source</FieldLabel>
+            <SourcePicker value={source} onChange={setSource} placeholder="Choose an existing source" sources={(data?.sources ?? []).map(source => source.id)} className="w-fit" />
             <FieldDescription>Each fetched URL belongs to this source. Its collection settings do not change.</FieldDescription>
           </Field>
           <Field>

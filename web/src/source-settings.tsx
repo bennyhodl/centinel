@@ -1,14 +1,14 @@
 import { useState } from 'react'
 import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { api, type SourceDefinition, type SourceSettingsOptions } from './api'
+import { Picker } from './picker'
 import { queries } from './queries'
-import { ErrorBox, Spinner } from './ui'
+import { ErrorBox, Segmented, Spinner } from './ui'
 import { Button } from '@/components/ui/button'
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { Field, FieldDescription, FieldGroup, FieldLabel, FieldSet } from '@/components/ui/field'
 import { Input } from '@/components/ui/input'
 import { Textarea } from '@/components/ui/textarea'
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 
 /** A snapshot of the definition initializes the form once, independent of page polling. */
 export function SourceSettings({ definition, options, onClose }: { definition: SourceDefinition; options: SourceSettingsOptions; onClose: () => void }) {
@@ -50,15 +50,12 @@ export function SourceSettings({ definition, options, onClose }: { definition: S
               <FieldDescription>Leave empty to inherit {options.defaults.rps} requests per second. Overrides must be greater than zero.</FieldDescription>
             </Field>
             <Field>
-              <FieldLabel htmlFor="source-strategy">Discovery strategy</FieldLabel>
-              <Select value={strategy || 'automatic'} onValueChange={value => setStrategy(value === 'automatic' ? '' : value)}>
-                <SelectTrigger id="source-strategy" className="w-full"><SelectValue /></SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="automatic">Recognise on every run</SelectItem>
-                  {options.strategies.map(name => <SelectItem key={name} value={name}>{name}</SelectItem>)}
-                  {strategy && !options.strategies.includes(strategy) && <SelectItem value={strategy}>{strategy} (unavailable)</SelectItem>}
-                </SelectContent>
-              </Select>
+              <FieldLabel>Discovery strategy</FieldLabel>
+              <Picker label="Discovery strategy" value={strategy} onChange={setStrategy} placeholder="Recognise on every run" find="Find a strategy" className="w-fit max-w-full" choices={[
+                { value: '', label: 'Recognise on every run' },
+                ...options.strategies.map(name => ({ value: name, label: name })),
+                ...(strategy && !options.strategies.includes(strategy) ? [{ value: strategy, label: `${strategy} (unavailable)` }] : []),
+              ]} />
               <FieldDescription>Pin a strategy after investigating the address, or let Centinel choose each time.</FieldDescription>
             </Field>
           </>}
@@ -74,15 +71,8 @@ export function SourceSettings({ definition, options, onClose }: { definition: S
               <FieldDescription>A language code such as en or es. Leave empty to inherit {options.defaults.lang}.</FieldDescription>
             </Field>
             <Field>
-              <FieldLabel htmlFor="source-audio">Audio fallback</FieldLabel>
-              <Select value={audio} onValueChange={setAudio}>
-                <SelectTrigger id="source-audio" className="w-full"><SelectValue /></SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="default">Default: fetch when captions are missing</SelectItem>
-                  <SelectItem value="true">Fetch when captions are missing</SelectItem>
-                  <SelectItem value="false">Never fetch audio</SelectItem>
-                </SelectContent>
-              </Select>
+              <FieldLabel>Audio fallback</FieldLabel>
+              <Segmented small label="Audio fallback" value={audio} onChange={setAudio} options={[['default', 'Default'], ['true', 'When captions are missing'], ['false', 'Never']]} />
               <FieldDescription>Audio from videos without captions becomes searchable through transcription.</FieldDescription>
             </Field>
           </>}

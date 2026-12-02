@@ -1,7 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { Link, createFileRoute, stripSearchParams, type SearchSchemaInput } from '@tanstack/react-router'
-import { ArrowUp, ChevronDown, ChevronLeft, X } from 'lucide-react'
+import { ArrowUp, ChevronLeft, Search, X } from 'lucide-react'
 import type { CorpusFacets, CorpusFilters, Document, Question } from '../../api'
 import { Candle, useElapsed, useShownInPlace } from '../../feedback'
 import { characters, compact, number, plural, tail } from '../../format'
@@ -9,7 +9,7 @@ import { quotes } from '../../quotes'
 import { SourceIcon } from '../../host-icon'
 import { classificationBadges, classifierOptions } from '../../policy'
 import { queries } from '../../queries'
-import { DocumentLink, documentTransitionName, Empty, ErrorBox, Hint, IconButton, Pager, shortSha } from '../../ui'
+import { DocumentLink, documentTransitionName, Empty, ErrorBox, Hint, IconButton, LIST_ROW, Pager, shortSha } from '../../ui'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
@@ -92,15 +92,15 @@ function SearchPage() {
   const searching = query.isFetching && (query.isPlaceholderData || !data)
   const pages = Math.max(1, Math.ceil((data?.total || 0) / (data?.page_size || 25)))
   return <>
-    <div className="flex items-start gap-1 sm:gap-2">
-      <IconButton label="New search" variant="ghost" className="mt-1.5 -ml-2 text-muted-foreground" onClick={() => navigate({ search: cleared })}><ChevronLeft /></IconButton>
-      <SearchBox key={search.text} initial={search.text} ready busy={searching} onSearch={text => set({ text, page: 1 })}>{filtersFor(search, set)}</SearchBox>
+    <div className="flex items-start gap-1">
+      <IconButton label="New search" variant="ghost" className="mt-1 -ml-2 text-muted-foreground" onClick={() => navigate({ search: cleared })}><ChevronLeft /></IconButton>
+      <SearchBox key={search.text} initial={search.text} ready busy={searching} onSearch={text => set({ text, page: 1 })}
+        aside={<>
+          {searching ? <Searching /> : data ? <span title={characters(data.total_chars)}>{plural(data.total, 'document')}</span> : null}
+          {!searching && sourcesIn(search.source).length === 1 && <Link to="/classifiers" search={{ source: sourcesIn(search.source)[0] }} className="text-foreground underline underline-offset-2">Classify this source</Link>}
+        </>}>{filtersFor(search, set)}</SearchBox>
     </div>
-    <p className="mt-4 flex min-h-5 flex-wrap items-center gap-2 border-b pb-3 text-[13px] text-muted-foreground">
-      {searching ? <Searching /> : data ? `${plural(data.total, 'document')} · ${characters(data.total_chars)}` : ''}
-      {!searching && sourcesIn(search.source).length === 1 && <Link to="/classifiers" search={{ source: sourcesIn(search.source)[0] }} className="ml-auto text-foreground underline underline-offset-2">Classify this source</Link>}
-    </p>
-    <section aria-busy={searching} className={`transition-opacity duration-(--motion-indicator) ${searching && data ? 'pointer-events-none opacity-45' : ''}`}>
+    <section aria-busy={searching} className={`mt-5 grid grid-cols-1 transition-opacity duration-(--motion-indicator) sm:pl-8 ${searching && data ? 'pointer-events-none opacity-45' : ''}`}>
       {query.error ? <ErrorBox error={query.error} /> : !data ? Array.from({ length: 8 }, (_, i) => <ResultRow key={i} questions={[]} />) : data.documents.map(doc => <ResultRow key={`${doc.source}:${doc.resource}:${doc.derived_sha}`} doc={doc} questions={saved} />)}
       {data && !searching && !data.documents.length && <Empty>No documents match. Loosen a filter or try other words.</Empty>}
       {data && data.total > 0 && <Pager page={search.page} pages={pages} onPage={page => set({ page })} />}
@@ -140,22 +140,27 @@ function Quote() {
 }
 
 /**
- * The question box: what to look for on top, the filters and the send button along its
- * foot, one surface. Large on the opening page, compact above the results.
+ * The question box. On the opening page it is one large surface: what to look for on top,
+ * the filters and the send button along its foot. Above the results it is one line, with
+ * the filters under it and, beside them, how much was found.
  */
-function SearchBox({ initial, large, ready, busy, onSearch, children }: { initial: string; large?: boolean; ready?: boolean; busy?: boolean; onSearch: (text: string) => void; children: React.ReactNode }) {
+function SearchBox({ initial, large, ready, busy, onSearch, aside, children }: { initial: string; large?: boolean; ready?: boolean; busy?: boolean; onSearch: (text: string) => void; aside?: React.ReactNode; children: React.ReactNode }) {
   const [draft, setDraft] = useState(initial)
-  return <form className={`w-full ${large ? 'max-w-[760px]' : 'flex-1'}`} onSubmit={event => { event.preventDefault(); if (draft.trim() || ready) onSearch(draft.trim()) }}>
-    <div className={`grid border border-input bg-background shadow-[0_1px_2px_rgba(26,23,18,0.04),0_10px_30px_rgba(26,23,18,0.06)] focus-within:border-stone ${large ? 'rounded-[20px]' : 'rounded-2xl'}`}>
-      <input autoFocus={large} value={draft} onChange={event => setDraft(event.target.value)} placeholder="A phrase, a name, a project" aria-label="Search the corpus"
-        className={`min-w-0 bg-transparent outline-none placeholder:text-muted-foreground ${large ? 'h-16 px-5 text-[17px]' : 'h-12 px-4 text-[15px]'}`} />
-      <div className={`flex min-w-0 items-center gap-2 ${large ? 'px-3 pb-3' : 'px-2 pb-2'}`}>
-        {children}
-        <button type="submit" disabled={!draft.trim() && !ready} aria-label={busy ? 'Searching' : 'Search'} className="relative ml-auto grid size-9 shrink-0 place-items-center rounded-full bg-foreground text-parchment transition-opacity duration-(--motion-micro) disabled:opacity-25">
-          {busy ? <><span aria-hidden className="absolute -inset-1 animate-spin rounded-full border-2 border-transparent border-t-flame motion-reduce:animate-none" /><Candle /></> : <ArrowUp className="size-[18px]" />}
-        </button>
+  const send = <button type="submit" disabled={!draft.trim() && !ready} aria-label={busy ? 'Searching' : 'Search'} className={`relative ml-auto grid shrink-0 place-items-center rounded-full bg-foreground text-parchment transition-opacity duration-(--motion-micro) disabled:opacity-25 ${large ? 'size-9' : 'size-7'}`}>
+    {busy ? <><span aria-hidden className="absolute -inset-1 animate-spin rounded-full border-2 border-transparent border-t-flame motion-reduce:animate-none" /><Candle /></> : <ArrowUp className={large ? 'size-[18px]' : 'size-4'} />}
+  </button>
+  const input = <input autoFocus={large} value={draft} onChange={event => setDraft(event.target.value)} placeholder="A phrase, a name, a project" aria-label="Search the corpus"
+    className={`min-w-0 flex-1 bg-transparent outline-none placeholder:text-muted-foreground ${large ? 'h-16 px-5 text-[17px]' : 'h-full text-[15px]'}`} />
+  return <form className={`w-full min-w-0 ${large ? 'max-w-[720px]' : 'flex-1'}`} onSubmit={event => { event.preventDefault(); if (draft.trim() || ready) onSearch(draft.trim()) }}>
+    {large
+      ? <div className="grid rounded-[20px] border border-input bg-background shadow-[0_1px_2px_rgba(26,23,18,0.04),0_10px_30px_rgba(26,23,18,0.06)] focus-within:border-stone">
+        {input}
+        <div className="flex min-w-0 items-center gap-2 px-3 pb-3">{children}{send}</div>
       </div>
-    </div>
+      : <>
+        <div className="flex h-11 items-center gap-2 rounded-full bg-muted pr-2 pl-4 focus-within:shadow-[inset_0_0_0_1px_var(--stone)]"><Search className="size-4 shrink-0 text-muted-foreground" />{input}{send}</div>
+        <div className="mt-2 flex min-h-8 min-w-0 flex-wrap items-center gap-x-3 gap-y-1 pl-1.5">{children}<span className="ml-auto flex items-center gap-3 text-[13px] text-muted-foreground max-sm:ml-1.5 max-sm:basis-full">{aside}</span></div>
+      </>}
   </form>
 }
 
@@ -164,7 +169,7 @@ function FilterBar({ search, set, classifiers, sources, facets }: { search: Sear
   const chosen = sourcesIn(search.source)
   const classifier = classifiers.find(([key]) => key === search.classifier)?.[1] || search.classifier
   const any = Boolean(search.classifier || chosen.length || search.usage !== 'all' || search.address)
-  return <div className="flex min-w-0 flex-1 flex-nowrap items-center gap-0.5 overflow-x-auto [scrollbar-width:none]">
+  return <div className="flex min-w-0 flex-1 flex-nowrap items-center gap-1 overflow-x-auto [scrollbar-width:none]">
     <Filter kind="classifier" label="Classifiers" value={search.classifier ? `${classifier} ${search.minScore || '0'}–${search.maxScore || '1'}` : ''} onClear={() => set({ classifier: '', page: 1 })}>
       <ClassifierPanel search={search} set={set} classifiers={classifiers} facets={facets} />
     </Filter>
@@ -183,11 +188,9 @@ function FilterBar({ search, set, classifiers, sources, facets }: { search: Sear
 
 function Filter({ kind, label, value, onClear, children }: { kind: Tone; label: string; value: string; onClear: () => void; children: React.ReactNode }) {
   return <Popover>
-    <span className={`inline-flex h-8 min-w-0 items-center rounded-full text-[13px] transition-colors duration-(--motion-micro) ${value.length > 14 ? 'shrink' : 'shrink-0'} ${value ? tone[kind].on : 'text-muted-foreground hover:bg-muted hover:text-foreground'}`}>
-      <PopoverTrigger type="button" className="inline-flex h-full min-w-0 items-center gap-1.5 rounded-full pr-2 pl-2.5 outline-none focus-visible:ring-2 focus-visible:ring-flame/40">
-        <span className={`size-1.5 shrink-0 rounded-full ${tone[kind].dot}`} />
-        {value ? <b className="min-w-0 truncate font-semibold" title={value}>{value}</b> : <span>{label}</span>}
-        {!value && <ChevronDown className="size-3.5 opacity-60" />}
+    <span className={`inline-flex h-7 min-w-0 items-center rounded-full text-[13px] transition-colors duration-(--motion-micro) ${value.length > 14 ? 'shrink' : 'shrink-0'} ${value ? tone[kind].on : 'text-muted-foreground hover:bg-muted hover:text-foreground'}`}>
+      <PopoverTrigger type="button" className={`inline-flex h-full min-w-0 items-center gap-1.5 rounded-full outline-none focus-visible:ring-2 focus-visible:ring-flame/40 ${value ? 'pr-1.5 pl-2.5' : 'px-2.5'}`}>
+        {value ? <><span className={`size-1.5 shrink-0 rounded-full ${tone[kind].dot}`} /><b className="min-w-0 truncate font-medium" title={value}>{value}</b></> : <span>{label}</span>}
       </PopoverTrigger>
       {value && <button type="button" aria-label={`Clear ${label}`} onClick={onClear} className="shrink-0 pr-2.5 opacity-60 hover:opacity-100"><X className="size-3.5" /></button>}
     </span>
@@ -282,8 +285,8 @@ function AddressPanel({ address, set }: { address: string; set: Set }) {
 /** One result. Without a document it is the same row with every data slot masked, so the page and its skeleton share one layout. */
 function ResultRow({ doc, questions }: { doc?: Document; questions: Question[] }) {
   const titleRef = useRef<HTMLElement>(null)
-  if (!doc) return <div aria-busy className="flex items-start gap-6 border-b py-3.5">
-    <span className="grid min-w-0 flex-1 gap-1.5">
+  if (!doc) return <div aria-busy className="flex items-start gap-6 py-2.5">
+    <span className="grid min-w-0 flex-1 gap-1">
       <b className="text-sm leading-5 font-medium"><Skeleton mask="City Council Regular Session — Minutes" /></b>
       <span className="truncate text-xs"><Skeleton mask="tampa.gov · https://www.tampa.gov/agendas/2025/res.pdf · 14.2k chars" /></span>
     </span>
@@ -292,14 +295,12 @@ function ResultRow({ doc, questions }: { doc?: Document; questions: Question[] }
   const badges = classificationBadges(doc.classifications, questions).slice(0, 3)
   const armTransition = () => { if (titleRef.current) titleRef.current.style.viewTransitionName = documentTransitionName(doc) }
   const disarmTransition = () => { if (titleRef.current) titleRef.current.style.viewTransitionName = '' }
-  return <div className={`group relative flex items-start gap-6 border-b py-3.5 hover:bg-hover ${doc.excluded ? 'opacity-55' : ''}`} onPointerDown={armTransition} onMouseLeave={disarmTransition}>
-    <DocumentLink doc={doc} className="grid min-w-0 flex-1 gap-1.5 after:absolute after:inset-0">
+  return <div className={`group relative flex items-start gap-6 py-2.5 ${LIST_ROW} ${doc.excluded ? 'opacity-55' : ''}`} onPointerDown={armTransition} onMouseLeave={disarmTransition}>
+    <DocumentLink doc={doc} className="grid min-w-0 flex-1 gap-1 after:absolute after:inset-0">
       <b ref={titleRef} className="w-fit text-sm leading-5 font-medium wrap-anywhere">{doc.title || tail(doc.resource)}</b>
       <span className="flex min-w-0 items-center gap-2 text-xs text-muted-foreground">
-        <span className="inline-flex shrink-0 items-center gap-1.5 font-medium text-foreground/80"><SourceIcon source={doc.source} size={14} />{doc.source}</span>
-        <span className="truncate" title={doc.resource}>{doc.resource.replace(/^https?:\/\//, '')}</span>
-        <span className="shrink-0 max-sm:hidden">{characters(doc.chars)}</span>
-        <span className="shrink-0 font-mono max-lg:hidden" title="Blob">{shortSha(doc.blob_sha)}</span>
+        <span className="inline-flex shrink-0 items-center gap-1.5 text-foreground/80"><SourceIcon source={doc.source} size={14} />{doc.source}</span>
+        <span className="truncate" title={`${doc.resource} · ${characters(doc.chars)} · blob ${shortSha(doc.blob_sha)}`}>{doc.resource.replace(/^https?:\/\//, '')}</span>
         {doc.excluded && <span className="shrink-0 rounded px-1.5 py-px font-medium text-destructive shadow-[inset_0_0_0_1px_var(--destructive-line)]">excluded</span>}
       </span>
     </DocumentLink>
@@ -327,8 +328,8 @@ function Histogram({ bins, from, to, active }: { bins: number[]; from: number; t
 /** Search before its data arrives: the results page with every row masked. */
 function SearchSkeleton() {
   return <div aria-busy>
-    <Skeleton className="ml-9 h-[98px] rounded-2xl" />
-    <section className="mt-12 border-t">
+    <Skeleton className="ml-8 h-11 rounded-full" />
+    <section className="mt-14 grid sm:pl-8">
       {Array.from({ length: 8 }, (_, i) => <ResultRow key={i} questions={[]} />)}
     </section>
   </div>

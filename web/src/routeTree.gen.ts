@@ -32,6 +32,7 @@ import { Route as WorkspaceDocsSplatRouteImport } from './routes/_workspace/docs
 import { Route as WorkspaceDocumentShaRouteImport } from './routes/_workspace/document.$sha'
 import { Route as WorkspaceRolodexIndexRouteImport } from './routes/_workspace/rolodex.index'
 import { Route as WorkspaceRolodexNameRouteImport } from './routes/_workspace/rolodex.$name'
+import { Route as WorkspaceAdminJobsIdRouteImport } from './routes/_workspace/_admin/jobs.$id'
 import { Route as WorkspaceAdminSourcesIndexRouteImport } from './routes/_workspace/_admin/sources.index'
 import { Route as WorkspaceAdminSourcesIdRouteImport } from './routes/_workspace/_admin/sources.$id'
 import { Route as WorkspaceAdminSourcesInvestigateIdRouteImport } from './routes/_workspace/_admin/sources.investigate.$id'
@@ -150,6 +151,11 @@ const WorkspaceRolodexNameRoute = WorkspaceRolodexNameRouteImport.update({
   path: '/rolodex/$name',
   getParentRoute: () => WorkspaceRoute,
 } as any)
+const WorkspaceAdminJobsIdRoute = WorkspaceAdminJobsIdRouteImport.update({
+  id: '/jobs/$id',
+  path: '/jobs/$id',
+  getParentRoute: () => WorkspaceAdminRoute,
+} as any)
 const WorkspaceAdminSourcesIndexRoute =
   WorkspaceAdminSourcesIndexRouteImport.update({
     id: '/sources/',
@@ -189,6 +195,7 @@ export interface FileRoutesByFullPath {
   '/document/$sha': typeof WorkspaceDocumentShaRoute
   '/rolodex/$name': typeof WorkspaceRolodexNameRoute
   '/rolodex/': typeof WorkspaceRolodexIndexRoute
+  '/jobs/$id': typeof WorkspaceAdminJobsIdRoute
   '/sources/$id': typeof WorkspaceAdminSourcesIdRoute
   '/sources/': typeof WorkspaceAdminSourcesIndexRoute
   '/sources/investigate/$id': typeof WorkspaceAdminSourcesInvestigateIdRoute
@@ -214,6 +221,7 @@ export interface FileRoutesByTo {
   '/document/$sha': typeof WorkspaceDocumentShaRoute
   '/rolodex/$name': typeof WorkspaceRolodexNameRoute
   '/rolodex': typeof WorkspaceRolodexIndexRoute
+  '/jobs/$id': typeof WorkspaceAdminJobsIdRoute
   '/sources/$id': typeof WorkspaceAdminSourcesIdRoute
   '/sources': typeof WorkspaceAdminSourcesIndexRoute
   '/sources/investigate/$id': typeof WorkspaceAdminSourcesInvestigateIdRoute
@@ -243,6 +251,7 @@ export interface FileRoutesById {
   '/_workspace/document/$sha': typeof WorkspaceDocumentShaRoute
   '/_workspace/rolodex/$name': typeof WorkspaceRolodexNameRoute
   '/_workspace/rolodex/': typeof WorkspaceRolodexIndexRoute
+  '/_workspace/_admin/jobs/$id': typeof WorkspaceAdminJobsIdRoute
   '/_workspace/_admin/sources/$id': typeof WorkspaceAdminSourcesIdRoute
   '/_workspace/_admin/sources/': typeof WorkspaceAdminSourcesIndexRoute
   '/_workspace/_admin/sources/investigate/$id': typeof WorkspaceAdminSourcesInvestigateIdRoute
@@ -270,6 +279,7 @@ export interface FileRouteTypes {
     | '/document/$sha'
     | '/rolodex/$name'
     | '/rolodex/'
+    | '/jobs/$id'
     | '/sources/$id'
     | '/sources/'
     | '/sources/investigate/$id'
@@ -295,6 +305,7 @@ export interface FileRouteTypes {
     | '/document/$sha'
     | '/rolodex/$name'
     | '/rolodex'
+    | '/jobs/$id'
     | '/sources/$id'
     | '/sources'
     | '/sources/investigate/$id'
@@ -323,6 +334,7 @@ export interface FileRouteTypes {
     | '/_workspace/document/$sha'
     | '/_workspace/rolodex/$name'
     | '/_workspace/rolodex/'
+    | '/_workspace/_admin/jobs/$id'
     | '/_workspace/_admin/sources/$id'
     | '/_workspace/_admin/sources/'
     | '/_workspace/_admin/sources/investigate/$id'
@@ -496,6 +508,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof WorkspaceRolodexNameRouteImport
       parentRoute: typeof WorkspaceRoute
     }
+    '/_workspace/_admin/jobs/$id': {
+      id: '/_workspace/_admin/jobs/$id'
+      path: '/jobs/$id'
+      fullPath: '/jobs/$id'
+      preLoaderRoute: typeof WorkspaceAdminJobsIdRouteImport
+      parentRoute: typeof WorkspaceAdminRoute
+    }
     '/_workspace/_admin/sources/': {
       id: '/_workspace/_admin/sources/'
       path: '/sources'
@@ -543,6 +562,7 @@ interface WorkspaceAdminRouteChildren {
   WorkspaceAdminSchedulesRoute: typeof WorkspaceAdminSchedulesRoute
   WorkspaceAdminSpendRoute: typeof WorkspaceAdminSpendRoute
   WorkspaceAdminSystemRoute: typeof WorkspaceAdminSystemRoute
+  WorkspaceAdminJobsIdRoute: typeof WorkspaceAdminJobsIdRoute
   WorkspaceAdminSourcesIdRoute: typeof WorkspaceAdminSourcesIdRoute
   WorkspaceAdminSourcesIndexRoute: typeof WorkspaceAdminSourcesIndexRoute
   WorkspaceAdminSourcesInvestigateIdRoute: typeof WorkspaceAdminSourcesInvestigateIdRoute
@@ -559,6 +579,7 @@ const WorkspaceAdminRouteChildren: WorkspaceAdminRouteChildren = {
   WorkspaceAdminSchedulesRoute: WorkspaceAdminSchedulesRoute,
   WorkspaceAdminSpendRoute: WorkspaceAdminSpendRoute,
   WorkspaceAdminSystemRoute: WorkspaceAdminSystemRoute,
+  WorkspaceAdminJobsIdRoute: WorkspaceAdminJobsIdRoute,
   WorkspaceAdminSourcesIdRoute: WorkspaceAdminSourcesIdRoute,
   WorkspaceAdminSourcesIndexRoute: WorkspaceAdminSourcesIndexRoute,
   WorkspaceAdminSourcesInvestigateIdRoute:

@@ -8,8 +8,9 @@ lands, so this page is for watching it and for understanding what happened.
 ## The ledger
 
 The top of the page counts what was spent this week, and how many runs are scoring now. Below
-it, newest first, each run is one row: when it started and how long it took, what it asked
-and of how many documents, and how it ended.
+it, newest first, each run is one row: how many documents it covered and what it asked, a bar
+for how they fell (kept, waiting on a person, excluded, failed), how many wait for review, and
+when it started.
 
 A run is in one of these states.
 
@@ -24,7 +25,7 @@ A run is in one of these states.
 A **preview** is not kept here. It shows in the dialog that started it, and it appears in
 [Spend](spend.md) because it was paid for.
 
-Click a row to open the run.
+Click a row to open the run. A run with documents waiting for review opens on those.
 
 ## One run
 
@@ -49,7 +50,8 @@ The totals count documents by what the policy decided about them.
 
 Click a total to filter the results to it. The results table is sorted and filtered on the
 server, so a run over the whole corpus never goes to the browser at once. Click a score column
-to sort by it, high to low first. Each document links to the [reader](read.md).
+to sort by it, high to low first; press the option a choice landed on to sort by how likely
+that option is. Each document links to the [reader](read.md).
 
 ## What a run records
 

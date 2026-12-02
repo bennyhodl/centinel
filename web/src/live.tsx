@@ -7,7 +7,7 @@ import { queries } from './queries'
 import { Button } from '@/components/ui/button'
 import { compact, money, number, plural, seconds, tail } from './format'
 import { answerSummary, decisionOf } from './policy'
-import { DecisionBadge, DocumentLink, ErrorBox, Spinner } from './ui'
+import { DecisionBadge, DocumentLink, ErrorBox, Spinner, When } from './ui'
 
 export { answerSummary }
 
@@ -126,13 +126,12 @@ export function LiveRun({ id, initialRun, embedded, preview, actions, onDismiss,
       : { text: preview ? 'Preview finished' : 'Finished', tone: 'text-moss', mark: <CircleCheck className="size-3.5" /> }
   const facts = [seconds(elapsed), run.cost_usd != null && money(run.cost_usd), run.input_tokens && `${compact(run.input_tokens)} tokens`].filter(Boolean).join(' · ')
 
-  return <section aria-live="polite" className={`mb-6 grid gap-5 rounded-xl border p-6 ${running ? 'border-flame-line bg-flame-wash' : failed ? 'border-destructive-line bg-background' : 'bg-background'}`}>
+  return <section aria-live="polite" className={`mb-7 grid gap-5 ${embedded && !running ? '' : `rounded-xl p-5 ${running ? 'bg-flame-wash' : 'bg-muted/60'}`}`}>
     <div className="flex flex-wrap items-start justify-between gap-6">
       <div className="grid min-w-0 flex-1 gap-1.5">
         <span className={`inline-flex items-center gap-2 text-xs font-medium ${state.tone}`}>{state.mark}<span className="first-letter:uppercase">{state.text}</span><span className="font-normal text-muted-foreground">{facts}</span></span>
-        <h2 className="text-[22px] leading-7 font-semibold tracking-[-0.01em]">{asked(run)}</h2>
-        <span className="text-sm text-muted-foreground">{covered(run)}{run.scope ? ` · ${plural(total, 'document')}` : ''} · {plural(run.questions.length, 'question')} · {run.model} · as of {run.evaluation_date}{run.continue_from ? ' · continues an earlier run' : ''}</span>
-        {embedded && <span className="font-mono text-xs text-muted-foreground">{run.id}</span>}
+        <h2 className="text-xl leading-7 font-semibold tracking-[-0.015em]">{asked(run)}</h2>
+        <span className="text-[13px] text-muted-foreground" title={`${run.id} · ${run.model} · as of ${run.evaluation_date}`}><span className="first-letter:uppercase">{covered(run)}</span>{run.scope ? ` · ${plural(total, 'document')}` : ''} · {plural(run.questions.length, 'question')} · <When at={run.created_at} />{run.continue_from ? ' · continues an earlier run' : ''}</span>
       </div>
       <div className="flex shrink-0 items-center gap-2">
         {actions}
@@ -172,15 +171,13 @@ export function LiveRun({ id, initialRun, embedded, preview, actions, onDismiss,
       </Ledger>
     </div>}
 
-    {!running && <p className={`text-sm ${run.error ? 'text-destructive' : 'text-muted-foreground'}`}>
-      {preview ? 'A preview: the scores are below. Nothing was saved.'
-        : run.error ? run.error
-          : 'Its answers are live: what it excluded is out of search and what it tagged can be filtered on, and any document can be restored.'}
+    {!running && (preview || run.error || continuable(run)) && <p className={`text-[13px] ${run.error ? 'text-destructive' : 'text-muted-foreground'}`}>
+      {preview ? 'A preview: the scores are below. Nothing was saved.' : run.error}
       {continuable(run) && ' Continue sends the documents in scope that no run in this chain has answered.'}
     </p>}
     {carryOn.error && <ErrorBox error={carryOn.error} />}
 
-    {!running && errors > 0 && <div className="grid gap-1.5 border-t pt-4 text-destructive">
+    {!running && errors > 0 && <div className="grid gap-1.5 text-destructive">
       <b className="text-[13px]">{plural(errors, 'document')} failed</b>
       {failures.isLoading && <span className="text-xs text-muted-foreground">Reading the errors…</span>}
       {failureGroups.map(([message, count]) => <span key={message} className="text-xs wrap-anywhere"><b className="font-mono">{number(count)}×</b> {message}</span>)}
@@ -198,7 +195,7 @@ function Legend({ colour, count, label, onClick }: { colour: string; count: numb
 function Ledger({ title, empty, children }: { title: string; empty: string; children: ReactNode[] }) {
   return <div className="grid content-start gap-1">
     <span className="mb-1 text-xs font-medium text-muted-foreground">{title}</span>
-    <ul className="grid text-xs [&_li]:flex [&_li]:min-w-0 [&_li]:items-center [&_li]:gap-2 [&_li]:border-b [&_li]:py-1.5">
+    <ul className="grid text-xs [&_li]:flex [&_li]:min-w-0 [&_li]:items-center [&_li]:gap-2 [&_li]:py-1.5">
       {children}
       {!children.length && <li className="text-muted-foreground">{empty}</li>}
     </ul>

@@ -86,6 +86,18 @@ export const partOver = (part: JobPart) => part.step !== undefined && stageOf(pa
 /** The parts of a job still under way. */
 export const activeParts = (job: Pick<JobState, 'parts'>) => (job.parts ?? []).filter(part => !partOver(part))
 
+const nouns: Record<string, string> = {
+  run: 'Collection', classify: 'Classifier run', ingest: 'Ingest', crumbs: 'Recording links',
+  extract: 'Reading', transcribe: 'Transcribing', index: 'Indexing', embed: 'Embedding',
+  'vectors-verify': 'Vector check', 'vectors-repair': 'Vector repair', 'vectors-embed': 'Embedding missing chunks',
+}
+
+/** What a job was, once it is over and has no stage left to name: `Collection`, `Vector check`. */
+export const jobName = (kind: string) => nouns[kind] || kind
+
+/** How a job ended, in a word a person would use. */
+export const outcomeWord = (outcome: string) => ({ ok: 'Finished', failed: 'Failed', cancelled: 'Stopped' })[outcome] ?? outcome
+
 /**
  * What a job covers, short enough for one line. A run is labelled with every source it
  * walks, so it says how many; any other job's label is already its subject.

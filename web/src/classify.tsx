@@ -1,20 +1,19 @@
 import { useEffect, useMemo, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { getRouteApi } from '@tanstack/react-router'
+import { getRouteApi, useNavigate } from '@tanstack/react-router'
 import { Check, ListPlus, Play, Plus, Trash2, X } from 'lucide-react'
 import { Panel, ReactFlowProvider } from '@xyflow/react'
 import { chainOf, QuestionFlow, sourcesOf, type TreeQuestion } from './tree'
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { api, DEFAULT_MODEL, type ChoiceOption, type CorpusFilters, type Document, type Preset, type Question, type QuestionAction, type RunDetailQuery } from './api'
 import { queries } from './queries'
+import { Picker, SourcePicker } from './picker'
 import { Button } from '@/components/ui/button'
 import { Skeleton } from '@/components/ui/skeleton'
 import { Input } from '@/components/ui/input'
 import { Textarea } from '@/components/ui/textarea'
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { compact, money, number, plural, seconds, tail } from './format'
 import { LiveRun, useRunDetail } from './live'
-import { useOpenJob } from './jobs'
 import { classifierOptions, decisionLabels, decisionOf, estimateRun, isChoice, missingOther, outcomesOf, questionProblem, questionSnapshot, reachOf, tagsOf } from './policy'
 import { ResultsSection } from './results'
 import { priceOf } from './spend-logic'
@@ -44,7 +43,9 @@ const CARD = 'rounded-xl bg-background/95 shadow-[0_0_0_1px_var(--rule),0_4px_14
 
 export function Classify() {
   const client = useQueryClient()
-  const openJob = useOpenJob()
+  const navigate = useNavigate()
+  // A saved run is followed on its own page in Runs.
+  const openRun = (id: string) => void navigate({ to: '/runs', search: { run: id, page: 1, outcome: '' } })
   const saved = useQuery(queries.questions())
   // The shipped defaults come from the server, which is also what seeded the saved set,
   // so the page never carries a second copy of the questions.
@@ -137,7 +138,7 @@ export function Classify() {
       }
       return api.run({ scope: { source: classifySource || undefined }, questions: asked, model, evaluation_date: date, settings: { concurrency } })
     },
-    onSuccess: response => { setActive({ id: response.id, preview: false }); openJob(response.id) },
+    onSuccess: response => { setActive({ id: response.id, preview: false }); openRun(response.id) },
   })
   const run = useMutation({
     mutationFn: async () => {
@@ -163,8 +164,8 @@ export function Classify() {
     },
     onSuccess: response => {
       setActive({ id: response.id, preview: !recording })
-      // A saved run is watched in the job drawer; a preview stays here, beside its scores.
-      if (recording) { setDialog(''); openJob(response.id) }
+      // A saved run is watched on its page; a preview stays here, beside its scores.
+      if (recording) { setDialog(''); openRun(response.id) }
     },
   })
   // So the buttons know when the run ends.
@@ -223,19 +224,13 @@ export function Classify() {
       <QuestionFlow chain={chain} isDirty={isDirty} answers={test.answers} onEdit={setEditKey} onDelete={remove} onFollow={follow} onToggle={toggle}>
         <Panel position="top-left" className="!m-3 grid max-w-[calc(100%-1.5rem)] justify-items-start gap-2">
           <div className={`flex max-w-full flex-wrap items-center gap-x-3 gap-y-2 px-3.5 py-2 ${CARD}`}>
-            <span className="flex items-center gap-1.5"><h1 className="font-serif text-[22px] leading-8">Classifiers</h1><Hint>A source question and the follow-ups that hang off its answers. Drag to move, scroll to zoom; hover an answer and press + to ask a follow-up.</Hint></span>
-            <Select value={source?.localKey || ''} onValueChange={setSourceKey}>
-              <SelectTrigger className="h-8 w-72 max-w-full text-[13px]" aria-label="Source question"><SelectValue placeholder="No source yet" /></SelectTrigger>
-              <SelectContent>{sources.map(question => <SelectItem key={question.localKey} value={question.localKey}><span className="font-mono">{question.id}</span><span className="text-muted-foreground"> · {plural(chainOf(question, questions).length, 'question')}</span></SelectItem>)}</SelectContent>
-            </Select>
+            <span className="flex items-center gap-1.5"><h1 className="text-lg leading-8 font-semibold tracking-[-0.015em]">Classifiers</h1><Hint>A source question and the follow-ups that hang off its answers. Drag to move, scroll to zoom; hover an answer and press + to ask a follow-up.</Hint></span>
+            {sources.length > 0 && <Segmented small label="Source question" value={source?.localKey || ''} onChange={setSourceKey} options={sources.map(question => [question.localKey, `${question.id} · ${chainOf(question, questions).length}`])} />}
             <AddMenu onAdd={addSource} count={questions.length} existing={questions.map(question => question.id)} presets={shipped.data?.presets || []} />
           </div>
           <div className={`flex max-w-full flex-wrap items-center gap-x-3 gap-y-2 px-3.5 py-2 ${CARD}`}>
             <span className="text-xs font-medium text-muted-foreground">Run classifiers</span>
-            <Select value={classifySource || 'all'} onValueChange={value => setClassifySource(value === 'all' ? '' : value)}>
-              <SelectTrigger className="h-8 w-44 text-[13px]" aria-label="Sources to classify"><SelectValue /></SelectTrigger>
-              <SelectContent><SelectItem value="all">All sources</SelectItem>{sourceNames.map(source => <SelectItem value={source} key={source}>{source}</SelectItem>)}</SelectContent>
-            </Select>
+            <SourcePicker value={classifySource} all="All sources" onChange={setClassifySource} sources={sourceNames} className="h-8 max-w-48" />
             <span className="text-[13px] text-muted-foreground">{everyQuestion ? 'All questions' : plural(checked.length, 'question')}{plan.data ? <> · ~{compact(plan.data.estimated_tokens)} tokens{plan.data.estimated_cost_usd != null ? <> · <b className="font-medium text-foreground">{money(plan.data.estimated_cost_usd)}</b></> : ''}</> : plan.isLoading ? ' · pricing…' : ''}{dirty ? ' · saves the tree first' : ''}</span>
             {/* It spends money over the whole scope, so it says what it will do in words. */}
             <Button size="sm" disabled={classifyBlocked} onClick={() => classifyAll.mutate()}>{classifyAll.isPending || busy ? <Spinner /> : <Play />}{plan.data ? `Classify ${plural(plan.data.documents, 'document')}` : 'Classify'}</Button>
@@ -246,7 +241,7 @@ export function Classify() {
         <Panel position="top-right" className="!m-3 flex items-center gap-2 max-md:!top-auto max-md:!right-0 max-md:!bottom-0 max-md:!left-0 max-md:justify-center">
           <Button variant="outline" onClick={() => setDialog('test')} className="max-w-64 bg-background">
             <span className={`size-2 shrink-0 rounded-full ${test.doc ? 'bg-flame shadow-[0_0_0_3px_var(--flame-halo)]' : 'bg-stone'}`} />
-            {test.doc ? <span className="truncate">{test.doc.title || tail(test.doc.resource)}</span> : test.running ? 'Asking Jev…' : <>Test<span className="max-md:hidden"> a document</span></>}
+            {test.doc ? <span className="truncate">{test.doc.title || tail(test.doc.resource)}</span> : test.running ? 'Asking Jev…' : <span>Test<span className="max-md:hidden"> a document</span></span>}
           </Button>
           <Button variant="outline" className="bg-background" onClick={() => setDialog('run')}>{busy ? <span className="size-2 rounded-full bg-flame" /> : <Play />}Run</Button>
           <Button disabled={save.isPending || !dirty || problems.length > 0} onClick={() => save.mutate()}>{save.isPending ? <Spinner /> : <Check />}{dirty ? 'Save tree' : 'Saved'}</Button>
@@ -260,12 +255,12 @@ export function Classify() {
         {error && <Panel position="bottom-center" className="!mb-14"><ErrorBox error={error} /></Panel>}
       </QuestionFlow>
     </ReactFlowProvider>
-    {!questions.length && saved.data && <div className="absolute inset-0 grid place-items-center"><div className="grid justify-items-center gap-3 rounded-xl bg-background p-8 text-center shadow-[0_0_0_1px_var(--rule)]"><span className="font-serif text-2xl">Start a chain</span><p className="max-w-72 text-sm text-muted-foreground">Add the junk gate or another preset as a source, then ask follow-ups of its answers.</p><AddMenu onAdd={addSource} count={0} existing={[]} presets={shipped.data?.presets || []} /></div></div>}
+    {!questions.length && saved.data && <div className="absolute inset-0 grid place-items-center"><div className="grid justify-items-center gap-3 rounded-xl bg-background p-8 text-center shadow-[0_0_0_1px_var(--rule)]"><span className="text-base font-semibold">Start a chain</span><p className="max-w-72 text-sm text-muted-foreground">Add the junk gate or another preset as a source, then ask follow-ups of its answers.</p><AddMenu onAdd={addSource} count={0} existing={[]} presets={shipped.data?.presets || []} /></div></div>}
 
     <Dialog open={Boolean(editing)} onOpenChange={open => !open && setEditKey('')}>
       <DialogContent className="max-h-[88vh] overflow-y-auto sm:max-w-xl">
         {editing && <>
-          <DialogHeader><DialogTitle className="font-serif text-2xl font-normal">{editing.id}</DialogTitle><DialogDescription>{editing.when ? `Asked only of documents tagged ${editing.when}.` : 'A source: asked of every document.'}</DialogDescription></DialogHeader>
+          <DialogHeader><DialogTitle>{editing.id}</DialogTitle><DialogDescription>{editing.when ? `Asked only of documents tagged ${editing.when}.` : 'A source: asked of every document.'}</DialogDescription></DialogHeader>
           <QuestionEditor question={editing} questions={questions} edit={patch => editQuestion(editing.localKey, patch)} remove={() => remove(editing.localKey)} problem={questionProblem(editing)} />
         </>}
       </DialogContent>
@@ -273,28 +268,28 @@ export function Classify() {
 
     <Dialog open={dialog === 'test'} onOpenChange={open => !open && setDialog('')}>
       <DialogContent className="sm:max-w-lg">
-        <DialogHeader><DialogTitle className="font-serif text-2xl font-normal">Test a document</DialogTitle><DialogDescription>Jev answers this chain for one document. Nothing is saved.</DialogDescription></DialogHeader>
+        <DialogHeader><DialogTitle>Test a document</DialogTitle><DialogDescription>Jev answers this chain for one document. Nothing is saved.</DialogDescription></DialogHeader>
         <TestPanel test={test} onPicked={() => setDialog('')} />
       </DialogContent>
     </Dialog>
 
     <Dialog open={dialog === 'run'} onOpenChange={open => !open && setDialog('')}>
       <DialogContent className="max-h-[88vh] overflow-y-auto sm:max-w-2xl">
-        <DialogHeader><DialogTitle className="font-serif text-2xl font-normal">Run</DialogTitle><DialogDescription>Ask Jev the checked questions about a set of documents. A follow-up is asked only of the documents whose answer leads to it.</DialogDescription></DialogHeader>
+        <DialogHeader><DialogTitle>Run</DialogTitle><DialogDescription>Ask Jev the checked questions about a set of documents. A follow-up is asked only of the documents whose answer leads to it.</DialogDescription></DialogHeader>
         {active?.preview && <LiveRun key={active.id} id={active.id} preview onDismiss={() => setActive(null)} />}
         {active?.preview && <PreviewResults id={active.id} />}
         <div className="grid gap-3">
         <div className="grid min-w-0 gap-2 text-xs font-medium [&_[data-slot=select-trigger]]:w-full"><span>Documents</span><Segmented label="Run scope" value={scope} onChange={setScope} options={[['sample', 'A sample'], ['all', 'All matching']]} /></div>
           {scope === 'sample' && <label className="grid min-w-0 gap-2 text-xs font-medium [&_[data-slot=select-trigger]]:w-full"><span>How many</span><Input type="number" min="1" value={sample} onChange={event => setSample(Math.max(1, Number(event.target.value) || 1))} /></label>}
           <div className="grid grid-cols-2 gap-3">
-            <label className="grid min-w-0 gap-2 text-xs font-medium [&_[data-slot=select-trigger]]:w-full"><span>Source</span><Select value={filters.source || 'all'} onValueChange={value => setFilters(current => ({ ...current, source: value === 'all' ? '' : value }))}><SelectTrigger><SelectValue /></SelectTrigger><SelectContent><SelectItem value="all">All sources</SelectItem>{sourceNames.map(source => <SelectItem value={source} key={source}>{source}</SelectItem>)}</SelectContent></Select></label>
-            <label className="grid min-w-0 gap-2 text-xs font-medium [&_[data-slot=select-trigger]]:w-full"><span>Usage</span><Select value={filters.usage} onValueChange={usage => setFilters(current => ({ ...current, usage }))}><SelectTrigger><SelectValue /></SelectTrigger><SelectContent>{usageOptions.map(([value, text]) => <SelectItem value={value} key={value}>{text}</SelectItem>)}</SelectContent></Select></label>
+            <div className="grid min-w-0 gap-2 text-xs font-medium"><span>Source</span><SourcePicker value={filters.source} all="All sources" sources={sourceNames} onChange={source => setFilters(current => ({ ...current, source }))} className="w-fit max-w-full" /></div>
+            <div className="grid min-w-0 gap-2 text-xs font-medium"><span>Usage</span><Segmented small label="Usage" value={filters.usage} onChange={usage => setFilters(current => ({ ...current, usage }))} options={usageOptions} /></div>
           </div>
           <details className="border-t pt-3 open:grid open:gap-3 [&_summary]:cursor-pointer [&_summary]:text-sm [&_summary]:font-medium">
             <summary>More filters</summary>
             <label className="grid min-w-0 gap-2 text-xs font-medium [&_[data-slot=select-trigger]]:w-full"><span>Text contains</span><Input value={filters.search} onChange={event => setFilters(current => ({ ...current, search: event.target.value }))} placeholder="Words in the document" /></label>
             <label className="grid min-w-0 gap-2 text-xs font-medium [&_[data-slot=select-trigger]]:w-full"><span>Address contains</span><Input value={filters.address} onChange={event => setFilters(current => ({ ...current, address: event.target.value }))} placeholder="agenda.pdf" /></label>
-            <label className="grid min-w-0 gap-2 text-xs font-medium [&_[data-slot=select-trigger]]:w-full"><span>Only where a score is</span><Select value={filters.classifier || 'all'} onValueChange={value => setFilters(current => ({ ...current, classifier: value === 'all' ? '' : value }))}><SelectTrigger><SelectValue /></SelectTrigger><SelectContent><SelectItem value="all">Any score</SelectItem>{classifierOptions(savedQuestions || []).map(([value, text]) => <SelectItem value={value} key={value}>{text}</SelectItem>)}</SelectContent></Select></label>
+            <div className="grid min-w-0 gap-2 text-xs font-medium"><span>Only where a score is</span><Picker label="Only where a score is" value={filters.classifier} onChange={classifier => setFilters(current => ({ ...current, classifier }))} placeholder="Any score" find="Find a classifier" choices={[{ value: '', label: 'Any score' }, ...classifierOptions(savedQuestions || []).map(([value, label]) => ({ value, label }))]} className="w-fit max-w-full" /></div>
             {filters.classifier && <div className="grid grid-cols-2 gap-3"><label className="grid min-w-0 gap-2 text-xs font-medium [&_[data-slot=select-trigger]]:w-full"><span>From</span><Input type="number" min="0" max="1" step="0.05" value={filters.min_score} onChange={event => setFilters(current => ({ ...current, min_score: event.target.value }))} /></label><label className="grid min-w-0 gap-2 text-xs font-medium [&_[data-slot=select-trigger]]:w-full"><span>To</span><Input type="number" min="0" max="1" step="0.05" placeholder="1" value={filters.max_score} onChange={event => setFilters(current => ({ ...current, max_score: event.target.value }))} /></label></div>}
           </details>
           <details className="border-t pt-3 open:grid open:gap-3 [&_summary]:cursor-pointer [&_summary]:text-sm [&_summary]:font-medium">
@@ -317,7 +312,7 @@ export function Classify() {
           {problems.length > 0 && <p className="rounded-md border bg-muted p-3 text-xs">Fix {problems[0][0]}: {problems[0][1]}</p>}
           {!checked.length && <p className="rounded-md border bg-muted p-3 text-xs">Check at least one question.</p>}
           <Button className="w-full h-11" disabled={blocked} onClick={() => run.mutate()}>{run.isPending ? <Spinner /> : <Play />}{label}</Button>
-          {busy && active && <p className="text-xs leading-relaxed text-muted-foreground">A run is going. {active.preview ? 'It shows above.' : <button type="button" className="underline" onClick={() => { setDialog(''); openJob(active.id) }}>Watch it</button>}</p>}
+          {busy && active && <p className="text-xs leading-relaxed text-muted-foreground">A run is going. {active.preview ? 'It shows above.' : <button type="button" className="underline" onClick={() => { setDialog(''); openRun(active.id) }}>Watch it</button>}</p>}
           {available.error && <ErrorBox error={available.error} />}{run.error && <ErrorBox error={run.error} />}
           <p className="text-xs leading-relaxed text-muted-foreground">{recording ? 'A saved run changes what search returns as each answer lands.' : 'A preview is not saved and changes nothing.'}</p>
         </div>
@@ -364,7 +359,7 @@ function QuestionEditor({ question, questions, edit, remove, problem }: { questi
   const below = descendants(question, questions)
   const parents = questions.filter(other => other.localKey !== question.localKey && !below.has(other.localKey)).flatMap(other => outcomesOf(other).flatMap(outcome => outcome.tag ? [[outcome.tag, `${other.id} → ${outcome.label}`] as [string, string]] : []))
   return <div className="grid gap-4">
-    <label className="grid min-w-0 gap-2 text-xs font-medium [&_[data-slot=select-trigger]]:w-full"><span>Asked of</span><Select value={question.when || 'root'} onValueChange={value => edit({ when: value === 'root' ? undefined : value })}><SelectTrigger><SelectValue /></SelectTrigger><SelectContent><SelectItem value="root">Every document</SelectItem>{parents.map(([tag, label]) => <SelectItem value={tag} key={tag}>Only {label}</SelectItem>)}</SelectContent></Select></label>
+    <div className="grid min-w-0 gap-2 text-xs font-medium"><span>Asked of</span><Picker label="Asked of" value={question.when || ''} onChange={when => edit({ when: when || undefined })} placeholder="Every document" find="Find an answer" choices={[{ value: '', label: 'Every document' }, ...parents.map(([tag, label]) => ({ value: tag, label: `Only ${label}` }))]} className="w-fit max-w-full" /></div>
     <div className="grid items-end gap-4">
       <label className="grid min-w-0 gap-2 text-xs font-medium [&_[data-slot=select-trigger]]:w-full"><span>Id</span><Input value={question.id} onChange={event => edit({ id: event.target.value })} /></label>
       <div className="grid min-w-0 gap-2 text-xs font-medium [&_[data-slot=select-trigger]]:w-full"><span>Kind</span><Segmented label="Question kind" value={question.kind || 'noul'} onChange={setKind} options={[['noul', 'Yes / no'], ['choice', 'Choice']]} /></div>
@@ -454,7 +449,7 @@ function TestPanel({ test, onPicked }: { test: Test; onPicked: () => void }) {
   return <div className="grid gap-3">
     <Input value={text} onChange={event => setText(event.target.value)} placeholder="Find a document by address or title" />
     <div className="grid">
-      {(found.data?.documents || []).map(doc => <button type="button" key={`${doc.source}:${doc.resource}`} onClick={() => { test.pick(doc); onPicked() }} className={`grid gap-0.5 border-b py-2 text-left hover:bg-hover ${test.doc?.resource === doc.resource ? 'font-semibold' : ''}`}>
+      {(found.data?.documents || []).map(doc => <button type="button" key={`${doc.source}:${doc.resource}`} onClick={() => { test.pick(doc); onPicked() }} className={`grid gap-0.5 rounded-lg px-2 py-2 text-left hover:bg-hover ${test.doc?.resource === doc.resource ? 'font-semibold' : ''}`}>
         <span className="truncate text-sm">{doc.title || tail(doc.resource)}</span><span className="truncate text-xs text-muted-foreground">{doc.source} · {doc.resource}</span>
       </button>)}
     </div>
@@ -466,7 +461,7 @@ function TestPanel({ test, onPicked }: { test: Test; onPicked: () => void }) {
 /** The canvas before the questions arrive: the same full-bleed frame, a source card masked. */
 export function ClassifySkeleton() {
   return <div aria-busy className="relative grid h-full place-items-center overflow-hidden bg-canvas bg-[radial-gradient(var(--dot)_1.4px,transparent_1.4px)] [background-size:18px_18px]">
-    <span className={`absolute top-3 left-3 px-3.5 py-2 font-serif text-[22px] leading-8 ${CARD}`}>Classifiers</span>
+    <span className={`absolute top-3 left-3 px-3.5 py-2 text-lg leading-8 font-semibold tracking-[-0.015em] ${CARD}`}>Classifiers</span>
     <div className="grid w-80 gap-3 rounded-xl bg-background p-4 shadow-[0_0_0_1.5px_var(--rule)]">
       <Skeleton mask="SOURCE · NOUL · v1" className="text-[10px]" />
       <Skeleton mask="Is this page unusable because it is empty or garbled?" className="text-[15px] leading-[21px]" />

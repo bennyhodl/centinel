@@ -22,8 +22,8 @@ const hint = 'Approve the people who asked to join this archive, or take their a
 function AdminSkeleton() {
   return <>
     <PageHeader title="Accounts" hint={hint} detail=" " />
-    <div aria-busy className="grid grid-cols-1 border-t">
-      {Array.from({ length: 4 }, (_, i) => <div key={i} className="flex items-center gap-3 border-b py-3">
+    <div aria-busy className="grid grid-cols-1 ">
+      {Array.from({ length: 4 }, (_, i) => <div key={i} className="flex items-center gap-3 py-3">
         <Skeleton className="size-8 shrink-0 rounded-full" />
         <div className="min-w-0 flex-1">
           <p className="text-sm font-medium"><Skeleton mask="Archive reader" /></p>
@@ -45,8 +45,8 @@ function Admin() {
   })
   return <>
     <PageHeader title="Accounts" hint={hint} detail={plural(users.length, 'account')} />
-    <div className="grid grid-cols-1 border-t">
-      {users.map(user => <div key={user.id} className="flex items-center gap-3 border-b py-3">
+    <div className="grid grid-cols-1 ">
+      {users.map(user => <div key={user.id} className="flex items-center gap-3 py-3">
         <Portrait account={user} className="size-8 text-base" />
         <div className="min-w-0 flex-1">
           <p className="truncate text-sm font-medium">{user.name}</p>
