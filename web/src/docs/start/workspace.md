@@ -14,35 +14,34 @@ change it.
 
 ## What is here
 
-The sidebar groups the pages. It opens as a rail of icons; the toggle at the top expands it,
-and each entry carries a count once it does.
+The sidebar groups the pages. It opens with their names; the toggle at the top folds it to
+a rail of icons, and it stays the way you left it. On a phone it is behind the button at the
+top left.
 
 | Group | Page | What it is for |
 |---|---|---|
-| Archive | **Search** | Find documents by their words, narrowed by source, usage, classifier score and address. [Searching](../use/search.md) |
+| | **Search** | Find documents by their words, narrowed by source, usage, classifier score and address. [Searching](../use/search.md) |
 | | **Graph** | Explore sources and the hosts their pages link to. |
-| Admin | **Sources** | What the archive collects: investigate an address, add it, edit its settings, run it, see what each source holds and where it links off-site. [Sources](../operate/sources.md) |
+| | **Rolodex** | The people the archive names by linking to them. [Rolodex](../use/rolodex.md) |
+| Collect | **Sources** | What the archive collects: investigate an address, add it, edit its settings, run it, see what each source holds and where it links off-site. The **+** menu also has **Ingest URLs**, which archives specific URLs under an existing source; extract and index them afterwards from the source page. [Sources](../operate/sources.md) |
 | | **Schedules** | Create, edit, pause and run collection schedules. [Schedules](../operate/schedules.md) |
-| | **Collection history** | Inspect collection attempts across sources and schedules, and repeat their source scope. |
-| | **Ingest URLs** | Archive specific URLs under an existing source. Extract and index them afterwards from the source page. |
-| | **Classify** | Write the questions that sort the corpus, and run them. [Classify](../use/classify.md) |
-| | **Classifier runs** | What each run asked, decided and cost. [Runs](../use/runs.md) |
-| | **Review** | Check the model's answers one document at a time. [Review](../use/review.md) |
-| | **Health** | Check required binaries, model servers, corpus storage and scheduler status. |
-| | **Maintenance** | Verify vectors, review a repair, and re-embed missing chunks. |
+| | **History** | Inspect collection attempts across sources and schedules, and repeat their source scope. |
+| Classify | **Classifiers** | Write the questions that sort the corpus, and run them. [Classify](../use/classify.md) |
+| | **Runs** | What each run asked, decided and cost. [Runs](../use/runs.md) |
+| | **Review** | Check the model's answers one document at a time. The number beside it is how many wait for a person. [Review](../use/review.md) |
+| System | **Health** | Check required binaries, model servers, corpus storage and scheduler status. The wrench at its top opens **Vector maintenance**: verify vectors, review a repair, and re-embed missing chunks. |
 | | **Spend** | Check model usage and costs. [Spend](../use/spend.md) |
-| | **Accounts** | Approve or revoke access to the archive. |
-| Agent | **Connect** | The command that gives Claude, Cursor or another client this corpus. [Agents and programs](../use/agents.md) |
-| | **Skills** | Jobs an agent can do end to end, installed with one command. |
+| | **Agents** | **Connect** has the command that gives Claude, Cursor or another client this corpus; **Skills** has the jobs an agent can do end to end, installed with one command. [Agents and programs](../use/agents.md) |
 
-The Admin section appears only for administrators. Graph is available to every approved
-user; its Refuse, Allow and Investigate controls require an administrator. Opening a result takes you to the reader, which shows the document as it was collected
+Collect, Classify, Health and Spend appear only for administrators. Graph is available to
+every approved user; its Refuse, Allow and Investigate controls require an administrator. Opening a result takes you to the reader, which shows the document as it was collected
 beside the text that was extracted from it. [Reading a document](../use/read.md)
 
-At the foot of the sidebar, **Working now** lists whatever is running on this store, such as
-a classifier run or a collection — including a `centinel run` typed in a terminal. Click one
-to follow its log. Below it is your account: open
-it for documentation, the light and dark toggle and signing out.
+At the foot of the sidebar is whatever is running on this store, such as a classifier run
+or a collection — including a `centinel run` typed in a terminal: a line each, with a ring
+for how far along it is. Click one to follow its log. Below it is your account: open it for
+**Accounts** (administrators approve or revoke access there), documentation, the light and
+dark toggle, this page's version and signing out.
 
 ## Administrator actions
 

@@ -3,11 +3,13 @@ import { useQuery } from '@tanstack/react-query'
 import { createFileRoute } from '@tanstack/react-router'
 import { api } from '../../api'
 import { queries } from '../../queries'
-import { ErrorBox, PageHeader, SectionRule } from '../../ui'
+import { AgentTabs } from '../../agents'
+import { ErrorBox, Hint, PageHeader, SectionRule, SEGMENT, SEGMENTS } from '../../ui'
 import { CopyBlock } from '../../copy'
 import { Skeleton } from '@/components/ui/skeleton'
 
 export const Route = createFileRoute('/_workspace/connect')({
+  staticData: { layout: 'narrow' },
   loader: ({ context: { queryClient } }) => Promise.all([queryClient.ensureQueryData(queries.ops()), queryClient.ensureQueryData(queries.system())]),
   pendingComponent: ConnectSkeleton,
   component: Connect,
@@ -22,21 +24,21 @@ const clients = [
 
 const json = (server: Record<string, unknown>) => JSON.stringify({ mcpServers: { centinel: server } }, null, 2)
 
-const detail = 'Connect an OAuth-capable MCP client to this corpus. It can search, read and download. Collecting and classifying stay with you.'
+const hint = 'Connect an OAuth-capable MCP client to this corpus. It can search, read and download. Collecting and classifying stay with you.'
 
 function ConnectSkeleton() {
   return <>
-    <PageHeader title="Connect an agent" detail={detail} />
-    <div aria-busy className="grid max-w-3xl gap-10">
-      <section className="grid gap-4">
-        <SectionRule aside={<Skeleton mask="https://archive.example.ts.net/mcp" className="font-mono" />}>1 · Add the server</SectionRule>
+    <PageHeader title="Agents" hint={hint}><AgentTabs /></PageHeader>
+    <div aria-busy className="grid grid-cols-1 gap-9">
+      <section className="grid grid-cols-1 gap-4">
+        <SectionRule>Add the server</SectionRule>
         <Skeleton className="h-[38px] w-[330px] max-w-full rounded-lg" />
         <Skeleton className="h-12 rounded-[10px]" />
-        <p className="text-[13px]"><Skeleton mask="Run once. Claude Code keeps it for every project. Sign in and allow access when the client opens your browser. Your account must be approved. The address is the one the server publishes." /></p>
+        <p className="text-[13px]"><Skeleton mask="Run once. Claude Code keeps it for every project. Sign in and allow access when the client opens your browser." /></p>
       </section>
-      <section className="grid">
-        <SectionRule aside={<Skeleton mask="5 tools · read only" />}>2 · What the agent gets</SectionRule>
-        {Array.from({ length: 5 }, (_, i) => <div key={i} className="flex gap-4 border-b py-2.5"><span className="w-28 shrink-0 font-mono text-[13px]"><Skeleton mask="search" /></span><span className="text-sm"><Skeleton mask="Find documents in the corpus by meaning and by words." /></span></div>)}
+      <section className="grid grid-cols-1">
+        <SectionRule aside={<Skeleton mask="5 tools · read only" />}>What the agent gets</SectionRule>
+        {Array.from({ length: 5 }, (_, i) => <div key={i} className="grid gap-x-4 gap-y-0.5 border-b py-2.5 text-[13px] sm:grid-cols-[112px_minmax(0,1fr)]"><span className="font-mono"><Skeleton mask="search" /></span><span><Skeleton mask="Find documents in the corpus by meaning and by words." /></span></div>)}
       </section>
     </div>
   </>
@@ -51,20 +53,20 @@ function Connect() {
   const url = `${base}/mcp`
   const chosen = clients.find(c => c.id === client) || clients[0]
   return <>
-    <PageHeader title="Connect an agent" detail={detail} />
-    <div className="grid max-w-3xl gap-10">
-      <section className="grid gap-4">
-        <SectionRule aside={<span className="font-mono">{url}</span>}>1 · Add the server</SectionRule>
-        <div className="inline-flex w-fit flex-wrap gap-0.5 rounded-lg bg-parchment p-1" role="tablist">
-          {clients.map(c => <button type="button" role="tab" aria-selected={client === c.id} key={c.id} onClick={() => setClient(c.id)} className={`h-[30px] rounded-md px-3 text-[13px] ${client === c.id ? 'bg-background font-semibold shadow-xs' : 'text-muted-foreground hover:text-foreground'}`}>{c.label}</button>)}
+    <PageHeader title="Agents" hint={hint}><AgentTabs /></PageHeader>
+    <div className="grid grid-cols-1 gap-9">
+      <section className="grid grid-cols-1 gap-4">
+        <SectionRule aside={<Hint>{system.data?.public_url ? 'The address is the one the server publishes: CENTINEL_PUBLIC_URL, or its tailnet address under serve --tailscale.' : 'The address is this page’s host. Run serve --tailscale, or set CENTINEL_PUBLIC_URL, when agents reach it somewhere else.'}</Hint>}>Add the server</SectionRule>
+        <div className={SEGMENTS} role="tablist">
+          {clients.map(c => <button type="button" role="tab" aria-selected={client === c.id} key={c.id} onClick={() => setClient(c.id)} className={SEGMENT}>{c.label}</button>)}
         </div>
         <CopyBlock text={chosen.body(url)} shell={chosen.shell} />
-        <p className="text-[13px] text-muted-foreground">{chosen.note} Sign in and allow access when the client opens your browser. Your account must be approved. {system.data?.public_url ? 'The address is the one the server publishes: CENTINEL_PUBLIC_URL, or its tailnet address under serve --tailscale.' : 'The address is this page’s host. Run serve --tailscale, or set CENTINEL_PUBLIC_URL, when agents reach it somewhere else.'}</p>
+        <p className="text-[13px] text-muted-foreground">{chosen.note} Sign in and allow access when the client opens your browser.</p>
       </section>
-      <section className="grid">
-        <SectionRule aside={`${tools.length} tools · read only`}>2 · What the agent gets</SectionRule>
+      <section className="grid grid-cols-1">
+        <SectionRule aside={`${tools.length} tools · read only`}>What the agent gets</SectionRule>
         {ops.error && <ErrorBox error={ops.error} />}
-        {tools.map(op => <div key={op.name} className="flex gap-4 border-b py-2.5"><span className="w-28 shrink-0 font-mono text-[13px]">{op.name}</span><span className="text-sm text-ink-soft">{op.about}</span></div>)}
+        {tools.map(op => <div key={op.name} className="grid gap-x-4 gap-y-0.5 border-b py-2.5 text-[13px] sm:grid-cols-[112px_minmax(0,1fr)]"><span className="font-mono font-medium">{op.name}</span><span className="text-muted-foreground">{op.about}</span></div>)}
       </section>
     </div>
   </>

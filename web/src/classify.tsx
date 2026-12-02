@@ -18,7 +18,7 @@ import { useOpenJob } from './jobs'
 import { classifierOptions, decisionLabels, decisionOf, estimateRun, isChoice, missingOther, outcomesOf, questionProblem, questionSnapshot, reachOf, tagsOf } from './policy'
 import { ResultsSection } from './results'
 import { priceOf } from './spend-logic'
-import { ErrorBox, Empty, PageHeader, Segmented, Spinner } from './ui'
+import { ErrorBox, Empty, Hint, PageHeader, Segmented, Spinner } from './ui'
 
 /** The Jev model a run starts with. The one price list prices it. */
 const usageOptions: Array<[string, string]> = [['all', 'All usage'], ['included', 'Included'], ['excluded', 'Excluded'], ['pending', 'Pending']]
@@ -37,6 +37,10 @@ const blankChoice = (count: number): Question => ({
   id: `choice_${count + 1}`, kind: 'choice', instructions: '', version: 0, threshold: 0.9, review: 0.5, action: 'tag',
   options: [{ id: 'first_kind', description: '', action: 'tag' }, { id: 'other', description: 'None of the other options fits.', action: 'keep' }],
 })
+
+
+/** A panel that floats on the canvas. */
+const CARD = 'rounded-xl bg-background/95 shadow-[0_0_0_1px_var(--rule),0_4px_14px_rgba(26,23,18,0.06)]'
 
 export function Classify() {
   const client = useQueryClient()
@@ -214,51 +218,46 @@ export function Classify() {
   const test = useTest(checked.map(stripKey), model, date)
   const error = shipped.error || saved.error || save.error
 
-  return <div className="relative -mx-5 -my-6 h-[calc(100svh-3rem)] overflow-hidden md:-mx-10 md:-my-8 md:h-[calc(100svh-1.25rem-2px)] md:rounded-2xl">
+  return <div className="relative h-full overflow-hidden">
     <ReactFlowProvider>
       <QuestionFlow chain={chain} isDirty={isDirty} answers={test.answers} onEdit={setEditKey} onDelete={remove} onFollow={follow} onToggle={toggle}>
-        <Panel position="top-left" className="!m-4 grid justify-items-start gap-3">
-          <div className="flex flex-wrap items-center gap-3 rounded-xl bg-background/95 px-4 py-2.5 shadow-[0_0_0_1px_var(--rule),0_4px_14px_rgba(26,23,18,0.06)]">
-            <span className="font-serif text-[28px] leading-none">Classify</span>
-            <span className="h-6 w-px bg-rule" />
-            <span className="text-xs text-muted-foreground">Source</span>
+        <Panel position="top-left" className="!m-3 grid max-w-[calc(100%-1.5rem)] justify-items-start gap-2">
+          <div className={`flex max-w-full flex-wrap items-center gap-x-3 gap-y-2 px-3.5 py-2 ${CARD}`}>
+            <span className="flex items-center gap-1.5"><h1 className="font-serif text-[22px] leading-8">Classifiers</h1><Hint>A source question and the follow-ups that hang off its answers. Drag to move, scroll to zoom; hover an answer and press + to ask a follow-up.</Hint></span>
             <Select value={source?.localKey || ''} onValueChange={setSourceKey}>
-              <SelectTrigger className="h-8 w-80 text-[13px]"><SelectValue placeholder="No source yet" /></SelectTrigger>
+              <SelectTrigger className="h-8 w-72 max-w-full text-[13px]" aria-label="Source question"><SelectValue placeholder="No source yet" /></SelectTrigger>
               <SelectContent>{sources.map(question => <SelectItem key={question.localKey} value={question.localKey}><span className="font-mono">{question.id}</span><span className="text-muted-foreground"> · {plural(chainOf(question, questions).length, 'question')}</span></SelectItem>)}</SelectContent>
             </Select>
             <AddMenu onAdd={addSource} count={questions.length} existing={questions.map(question => question.id)} presets={shipped.data?.presets || []} />
           </div>
-          <div className="flex flex-wrap items-center gap-3 rounded-xl bg-background/95 px-4 py-2.5 shadow-[0_0_0_1px_var(--rule),0_4px_14px_rgba(26,23,18,0.06)]">
-            <span className="text-[11px] font-semibold uppercase tracking-[0.08em] text-muted-foreground">Run classifiers</span>
+          <div className={`flex max-w-full flex-wrap items-center gap-x-3 gap-y-2 px-3.5 py-2 ${CARD}`}>
+            <span className="text-xs font-medium text-muted-foreground">Run classifiers</span>
             <Select value={classifySource || 'all'} onValueChange={value => setClassifySource(value === 'all' ? '' : value)}>
-              <SelectTrigger className="h-8 w-44 text-[13px]"><SelectValue /></SelectTrigger>
+              <SelectTrigger className="h-8 w-44 text-[13px]" aria-label="Sources to classify"><SelectValue /></SelectTrigger>
               <SelectContent><SelectItem value="all">All sources</SelectItem>{sourceNames.map(source => <SelectItem value={source} key={source}>{source}</SelectItem>)}</SelectContent>
             </Select>
-            <span className="text-[13px] text-muted-foreground">{everyQuestion ? 'All questions' : plural(checked.length, 'question')}{dirty ? ' · saves the tree first' : ''}</span>
-            <span className="text-[13px]">{plan.data ? <>{plural(plan.data.documents, 'document')} · ~{compact(plan.data.estimated_tokens)} tokens{plan.data.estimated_cost_usd != null ? ` · ${money(plan.data.estimated_cost_usd)}` : ''}</> : plan.isLoading ? 'Pricing…' : ''}</span>
-            <Button disabled={classifyBlocked} onClick={() => classifyAll.mutate()}>{classifyAll.isPending || busy ? <Spinner /> : <Play />}{plan.data ? `Classify ${plural(plan.data.documents, 'document')}` : 'Classify'}</Button>
+            <span className="text-[13px] text-muted-foreground">{everyQuestion ? 'All questions' : plural(checked.length, 'question')}{plan.data ? <> · ~{compact(plan.data.estimated_tokens)} tokens{plan.data.estimated_cost_usd != null ? <> · <b className="font-medium text-foreground">{money(plan.data.estimated_cost_usd)}</b></> : ''}</> : plan.isLoading ? ' · pricing…' : ''}{dirty ? ' · saves the tree first' : ''}</span>
+            {/* It spends money over the whole scope, so it says what it will do in words. */}
+            <Button size="sm" disabled={classifyBlocked} onClick={() => classifyAll.mutate()}>{classifyAll.isPending || busy ? <Spinner /> : <Play />}{plan.data ? `Classify ${plural(plan.data.documents, 'document')}` : 'Classify'}</Button>
             {(plan.error || classifyAll.error) && <ErrorBox error={(plan.error || classifyAll.error) as Error} />}
           </div>
         </Panel>
-        <Panel position="top-right" className="!m-4 flex items-center gap-2">
-          <button type="button" onClick={() => setDialog('test')} className="inline-flex h-9 max-w-80 items-center gap-2.5 rounded-full bg-foreground pr-3 pl-3 text-[13px] text-parchment shadow-[0_4px_14px_rgba(26,23,18,0.18)]">
-            <span className={`size-2 shrink-0 rounded-full ${test.doc ? 'bg-flame shadow-[0_0_0_3px_rgba(200,118,30,0.35)]' : 'bg-muted-foreground'}`} />
-            <span className="text-parchment/70">{test.running ? 'Asking Jev…' : test.doc ? 'Testing' : 'Test a document'}</span>
-            {test.doc && <span className="truncate font-semibold">{test.doc.title || tail(test.doc.resource)}</span>}
-          </button>
+        {/* Beside the title on a desk. Under a finger there is no room there, so they sit at the foot. */}
+        <Panel position="top-right" className="!m-3 flex items-center gap-2 max-md:!top-auto max-md:!right-0 max-md:!bottom-0 max-md:!left-0 max-md:justify-center">
+          <Button variant="outline" onClick={() => setDialog('test')} className="max-w-64 bg-background">
+            <span className={`size-2 shrink-0 rounded-full ${test.doc ? 'bg-flame shadow-[0_0_0_3px_var(--flame-halo)]' : 'bg-stone'}`} />
+            {test.doc ? <span className="truncate">{test.doc.title || tail(test.doc.resource)}</span> : test.running ? 'Asking Jev…' : <>Test<span className="max-md:hidden"> a document</span></>}
+          </Button>
           <Button variant="outline" className="bg-background" onClick={() => setDialog('run')}>{busy ? <span className="size-2 rounded-full bg-flame" /> : <Play />}Run</Button>
           <Button disabled={save.isPending || !dirty || problems.length > 0} onClick={() => save.mutate()}>{save.isPending ? <Spinner /> : <Check />}{dirty ? 'Save tree' : 'Saved'}</Button>
         </Panel>
         {test.result && <Panel position="bottom-right" className="!m-4 grid w-72 gap-1.5 rounded-xl bg-background p-4 shadow-[0_0_0_1px_var(--rule),0_4px_14px_rgba(26,23,18,0.08)]">
-          <span className="text-[10px] font-bold tracking-[0.1em] text-muted-foreground">OUTCOME FOR THIS DOCUMENT</span>
+          <span className="text-xs font-medium text-muted-foreground">Outcome for this document</span>
           <b className="text-[15px]">{test.result.error ? 'Jev could not answer' : `${decisionLabels[decisionOf(test.result)]}${tagsOf(test.result).length ? ` · ${tagsOf(test.result).join(', ')}` : ''}`}</b>
           <span className="text-xs text-muted-foreground">{test.result.error || `${seconds(test.result.duration_ms)} · a preview, nothing saved`}</span>
           <span className="mt-1 flex gap-2"><Button size="sm" variant="outline" disabled={test.running} onClick={test.again}>Ask again</Button><Button size="sm" variant="ghost" onClick={test.clear}>Clear</Button></span>
         </Panel>}
-        <Panel position="bottom-center" className="!mb-4 grid justify-items-center gap-2">
-          {error && <ErrorBox error={error} />}
-          <span className="rounded-full bg-background/90 px-3 py-1 text-xs text-muted-foreground shadow-[0_0_0_1px_var(--rule)]">Drag to move · scroll to zoom · hover an answer and press + to ask a follow-up</span>
-        </Panel>
+        {error && <Panel position="bottom-center" className="!mb-14"><ErrorBox error={error} /></Panel>}
       </QuestionFlow>
     </ReactFlowProvider>
     {!questions.length && saved.data && <div className="absolute inset-0 grid place-items-center"><div className="grid justify-items-center gap-3 rounded-xl bg-background p-8 text-center shadow-[0_0_0_1px_var(--rule)]"><span className="font-serif text-2xl">Start a chain</span><p className="max-w-72 text-sm text-muted-foreground">Add the junk gate or another preset as a source, then ask follow-ups of its answers.</p><AddMenu onAdd={addSource} count={0} existing={[]} presets={shipped.data?.presets || []} /></div></div>}
@@ -466,8 +465,8 @@ function TestPanel({ test, onPicked }: { test: Test; onPicked: () => void }) {
 
 /** The canvas before the questions arrive: the same full-bleed frame, a source card masked. */
 export function ClassifySkeleton() {
-  return <div aria-busy className="relative -mx-5 -my-6 grid h-[calc(100svh-3rem)] place-items-center overflow-hidden bg-canvas bg-[radial-gradient(var(--dot)_1.4px,transparent_1.4px)] [background-size:18px_18px] md:-mx-10 md:-my-8 md:h-[calc(100svh-1.25rem-2px)] md:rounded-2xl">
-    <span className="absolute top-4 left-4 rounded-xl bg-background/95 px-4 py-2.5 font-serif text-[28px] leading-none shadow-[0_0_0_1px_var(--rule)]">Classify</span>
+  return <div aria-busy className="relative grid h-full place-items-center overflow-hidden bg-canvas bg-[radial-gradient(var(--dot)_1.4px,transparent_1.4px)] [background-size:18px_18px]">
+    <span className={`absolute top-3 left-3 px-3.5 py-2 font-serif text-[22px] leading-8 ${CARD}`}>Classifiers</span>
     <div className="grid w-80 gap-3 rounded-xl bg-background p-4 shadow-[0_0_0_1.5px_var(--rule)]">
       <Skeleton mask="SOURCE · NOUL · v1" className="text-[10px]" />
       <Skeleton mask="Is this page unusable because it is empty or garbled?" className="text-[15px] leading-[21px]" />

@@ -10,7 +10,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { money, number, plural, seconds, tail, when } from './format'
 import { again, continuable, LiveRun, useRunDetail } from './live'
 import { ResultsSection } from './results'
-import { DocumentLink, Empty, ErrorBox, PageHeader, Spinner } from './ui'
+import { DocumentLink, Empty, ErrorBox, PageHeader, Pager, Spinner } from './ui'
 
 const route = getRouteApi('/_workspace/_admin/runs')
 
@@ -35,28 +35,22 @@ export function Runs() {
   const thisWeek = runs.filter(run => Date.parse(run.created_at) >= weekAgo)
   const spent = thisWeek.reduce((sum, run) => sum + (run.cost_usd || 0), 0)
   return <>
-    <PageHeader title="Runs" detail="Each run asks Jev your questions about a set of documents. What it decides is live in search as each answer lands.">
-      <div className="flex shrink-0 items-end gap-9">
-        <Stat value={spent ? money(spent) : '$0'} label={`this week · ${plural(thisWeek.length, 'run')}`} />
-        <Stat value={running.length ? `${running.length} live` : 'None live'} label={running.length ? 'scoring now' : 'nothing scoring'} flame={running.length > 0} />
-      </div>
-    </PageHeader>
+    <PageHeader title="Runs" hint={HINT} detail={query.data ? <>{plural(thisWeek.length, 'run')} this week · {spent ? money(spent) : '$0'}{running.length > 0 && <span className="font-medium text-flame-ink"> · {running.length} scoring now</span>}</> : undefined} />
     {query.error && <ErrorBox error={query.error} />}
     {running.map(run => <LiveRun key={run.id} id={run.id} />)}
-    <section className="mt-6">
-      <div className="flex h-8 items-center gap-6 border-b border-foreground text-[11px] font-semibold uppercase tracking-[0.08em] text-muted-foreground">
-        <span className="w-36 shrink-0">Started</span><span className="flex-1">Asked</span><span className="hidden w-56 shrink-0 md:block">Outcome</span><span className="w-52 shrink-0 text-right">Next</span>
-      </div>
+    <section>
+      <div className={`${ROW} h-9 py-0 text-xs font-medium text-muted-foreground max-sm:hidden`}><span>Started</span><span>Asked</span><span /></div>
       {runs.filter(run => run.status !== 'running').map(run => <HistoryRow key={run.id} summary={run} onOpen={outcome => navigate({ search: { run: run.id, page: search.page, outcome } })} />)}
-      {query.data && !runs.length && <Empty>No runs yet. Start one on the Classify page.</Empty>}
-      {query.data && pages > 1 && <div className="flex items-center justify-end gap-2 py-4 text-[13px]"><Button variant="outline" size="sm" disabled={search.page === 1} onClick={() => navigate({ search: { run: '', page: search.page - 1, outcome: '' } })}><ChevronLeft />Previous</Button><span>{search.page} / {pages}</span><Button variant="outline" size="sm" disabled={search.page >= pages} onClick={() => navigate({ search: { run: '', page: search.page + 1, outcome: '' } })}>Next<ChevronRight /></Button></div>}
+      {query.data && !runs.length && <Empty>No runs yet. Start one on the Classifiers page.</Empty>}
+      {query.data && pages > 1 && <Pager page={search.page} pages={pages} onPage={page => navigate({ search: { run: '', page, outcome: '' } })} />}
     </section>
   </>
 }
 
-function Stat({ value, label, flame }: { value: string; label: string; flame?: boolean }) {
-  return <span className="grid justify-items-end gap-0.5"><b className={`text-2xl leading-7 font-semibold tracking-[-0.02em] ${flame ? 'text-flame-ink' : ''}`}>{value}</b><span className="text-xs text-muted-foreground">{label}</span></span>
-}
+const HINT = 'Each run asks Jev your questions about a set of documents. What it decides is live in search as each answer lands.'
+
+/** A run in the ledger and the header share these columns. A narrow screen folds the date into the second line. */
+const ROW = 'grid grid-cols-[minmax(0,1fr)_auto] items-center gap-4 border-b py-3 sm:grid-cols-[132px_minmax(0,1fr)_auto] sm:px-2'
 
 /** A finished run in the ledger, with the one thing to do with it next. */
 function HistoryRow({ summary, onOpen }: { summary: RunSummary; onOpen: (outcome: ResultOutcome) => void }) {
@@ -65,11 +59,14 @@ function HistoryRow({ summary, onOpen }: { summary: RunSummary; onOpen: (outcome
   const outcome = !totals ? (failed ? `Stopped · ${summary.error || plural(summary.errors, 'error')}` : '')
     : failed ? `Stopped · ${summary.error ? summary.error : plural(totals.errors, 'error')}`
       : [totals.kept && `${number(totals.kept)} keep`, totals.tagged && `${number(totals.tagged)} tagged`, totals.excluded && `${number(totals.excluded)} exclude`, totals.not_asked && `${number(totals.not_asked)} not asked`, totals.errors && `${number(totals.errors)} errors`].filter(Boolean).join(' · ') || 'Nothing decided'
-  return <div role="button" tabIndex={0} onClick={() => onOpen('')} onKeyDown={event => event.key === 'Enter' && onOpen('')} className="flex cursor-pointer items-center gap-6 border-b py-4 hover:bg-hover">
-    <span className="grid w-36 shrink-0 gap-0.5"><b className="text-sm font-semibold">{when(summary.created_at)}</b><span className="text-xs text-muted-foreground">{seconds(summary.duration_ms)}{summary.cost_usd != null ? ` · ${money(summary.cost_usd)}` : ''}</span></span>
-    <span className="grid min-w-0 flex-1 gap-0.5"><span className="truncate text-sm">{summary.asked ? `${summary.asked} · ${plural(summary.document_count, 'document')}` : plural(summary.document_count, 'document')}</span><span className="truncate font-mono text-xs text-muted-foreground">{summary.id} · {summary.model}</span></span>
-    <span className={`hidden w-56 shrink-0 truncate text-[13px] md:block ${failed ? 'text-destructive' : ''}`} title={outcome}>{outcome}</span>
-    <span className="flex w-52 shrink-0 justify-end" onClick={event => event.stopPropagation()}><NextStep summary={summary} onOpen={onOpen} /></span>
+  const spent = `${seconds(summary.duration_ms)}${summary.cost_usd != null ? ` · ${money(summary.cost_usd)}` : ''}`
+  return <div role="button" tabIndex={0} onClick={() => onOpen('')} onKeyDown={event => event.key === 'Enter' && onOpen('')} title={`${summary.id} · ${summary.model}`} className={`${ROW} cursor-pointer hover:bg-hover`}>
+    <span className="grid gap-0.5 max-sm:hidden"><b className="text-[13px] font-medium tabular-nums">{when(summary.created_at)}</b><span className="text-xs text-muted-foreground">{spent}</span></span>
+    <span className="grid min-w-0 gap-0.5">
+      <span className="truncate text-sm"><b className="font-medium">{plural(summary.document_count, 'document')}</b>{summary.asked && <span className="text-muted-foreground"> · {summary.asked}</span>}</span>
+      <span className={`truncate text-xs ${failed ? 'text-destructive' : 'text-muted-foreground'}`} title={outcome}><span className="sm:hidden">{when(summary.created_at)} · </span>{outcome}</span>
+    </span>
+    <span className="flex justify-end" onClick={event => event.stopPropagation()}><NextStep summary={summary} onOpen={onOpen} /></span>
   </div>
 }
 
@@ -87,9 +84,9 @@ function NextStep({ summary, onOpen }: { summary: RunSummary; onOpen: (outcome: 
   })
   if (continuable(summary)) return <Button size="sm" disabled={carryOn.isPending} onClick={() => carryOn.mutate()}>{carryOn.isPending ? <Spinner /> : null}Continue</Button>
   const review = summary.outcomes?.review || 0
-  if (review) return <button type="button" onClick={() => onOpen('review')} className="h-8 rounded-md bg-flame-soft px-3 text-[13px] font-semibold text-flame-ink shadow-[inset_0_0_0_1px_var(--flame-line)]">Review {number(review)} →</button>
+  if (review) return <button type="button" onClick={() => onOpen('review')} className="inline-flex h-8 items-center gap-1 rounded-md bg-flame-soft px-3 text-[13px] font-medium text-flame-ink shadow-[inset_0_0_0_1px_var(--flame-line)]">Review {number(review)}<ChevronRight className="size-3.5" /></button>
   if (summary.status === 'failed' || summary.status === 'interrupted' || summary.status === 'stopped') return <Button size="sm" variant="outline" disabled={repeat.isPending} onClick={() => repeat.mutate()}>{repeat.isPending ? <Spinner /> : <RotateCcw />}Run again</Button>
-  return <Button size="sm" variant="outline" onClick={() => onOpen('')}>Open</Button>
+  return <ChevronRight className="mr-2 size-4 text-muted-foreground" aria-hidden />
 }
 
 function RunDetail({ run, view, setView, loading }: { run: Run; view: RunDetailQuery; setView: (view: RunDetailQuery) => void; loading: boolean }) {
@@ -118,16 +115,13 @@ function RunDetail({ run, view, setView, loading }: { run: Run; view: RunDetailQ
 /** The ledger before it arrives: the real header and columns, each row masked. */
 export function RunsSkeleton() {
   return <div aria-busy>
-    <PageHeader title="Runs" detail="Each run asks Jev your questions about a set of documents. What it decides is live in search as each answer lands." />
-    <section className="mt-6">
-      <div className="flex h-8 items-center gap-6 border-b border-foreground text-[11px] font-semibold uppercase tracking-[0.08em] text-muted-foreground">
-        <span className="w-36 shrink-0">Started</span><span className="flex-1">Asked</span><span className="hidden w-56 shrink-0 md:block">Outcome</span><span className="w-52 shrink-0 text-right">Next</span>
-      </div>
-      {Array.from({ length: 5 }, (_, i) => <div key={i} className="flex items-center gap-6 border-b py-4">
-        <span className="grid w-36 shrink-0 gap-0.5"><b className="text-sm font-semibold"><Skeleton mask="2026-09-17 16:41" /></b><span className="text-xs"><Skeleton mask="21.0 s · $0.03" /></span></span>
-        <span className="grid min-w-0 flex-1 gap-0.5"><span className="text-sm"><Skeleton mask="poor_extraction · navigation_shell · 200 documents" /></span><span className="font-mono text-xs"><Skeleton mask="run-1789663310435115000 · jev-1.13.0" /></span></span>
-        <span className="hidden w-56 shrink-0 text-[13px] md:block"><Skeleton mask="148 keep · 60 tagged" /></span>
-        <span className="flex w-52 shrink-0 justify-end"><Skeleton className="h-8 w-16" /></span>
+    <PageHeader title="Runs" hint={HINT} detail=" " />
+    <section>
+      <div className={`${ROW} h-9 py-0 text-xs font-medium text-muted-foreground max-sm:hidden`}><span>Started</span><span>Asked</span><span /></div>
+      {Array.from({ length: 5 }, (_, i) => <div key={i} className={ROW}>
+        <span className="grid gap-0.5 max-sm:hidden"><b className="text-[13px] font-medium"><Skeleton mask="2026-09-17 16:41" /></b><span className="text-xs"><Skeleton mask="21.0 s · $0.03" /></span></span>
+        <span className="grid min-w-0 gap-0.5"><span className="truncate text-sm"><Skeleton mask="200 documents · poor_extraction · navigation_shell" /></span><span className="text-xs"><Skeleton mask="148 keep · 60 tagged" /></span></span>
+        <span className="flex justify-end"><Skeleton className="h-8 w-16" /></span>
       </div>)}
     </section>
   </div>

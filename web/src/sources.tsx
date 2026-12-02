@@ -1,16 +1,16 @@
 import { useMemo, useState, type ReactNode } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Link, useNavigate } from '@tanstack/react-router'
-import { CircleCheck, CirclePlay, Ellipsis, ListChecks, Microscope, Pause, Play, Plus, ScrollText, Search, Settings, Trash2, Undo2, X } from 'lucide-react'
+import { ChevronRight, CircleCheck, CirclePlay, Download, Ellipsis, ListChecks, Microscope, Pause, Play, Plus, ScrollText, Search, Settings, Trash2, Undo2, X } from 'lucide-react'
 import { api, type JobPart, type JobState, type LaneHolder, type ListedSource, type NewSource, type RunAttempt, type SourceDetail, type SourceStage } from './api'
 import { AddSource } from './add-source'
 import { SourceSettings } from './source-settings'
 import { InvestigateDialog, useInvestigate } from './investigate'
 import { queries } from './queries'
 import { Bar, useJobs, useOpenJob } from './jobs'
-import { LogLine, StopJobButton as StopButton } from './job-drawer'
-import { activeJobs, activeParts, jobTitle, partStage } from './job-state'
-import { number, plural, tail, when } from './format'
+import { StopJobButton as StopButton } from './job-drawer'
+import { activeJobs, activeParts, jobScope, jobTitle, partStage } from './job-state'
+import { number, percent, plural, sourcesPhrase, tail, when } from './format'
 import { SourceIcon } from './host-icon'
 import { behind, needsYou, runAction, standing, type Standing } from './source-state'
 import { BackToSources, Empty, ErrorBox, IconButton, PageHeader, Pulse, SectionRule, Spinner } from './ui'
@@ -19,6 +19,7 @@ import { Button } from '@/components/ui/button'
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from '@/components/ui/dropdown-menu'
 import { Input } from '@/components/ui/input'
 import { Skeleton } from '@/components/ui/skeleton'
+import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
 
 /** The run that holds the lane, whichever process started it: it can be watched and stopped. */
 const useLaneJob = () => activeJobs(useJobs()).find(job => job.kind === 'run')
@@ -78,24 +79,33 @@ export function Sources() {
 
   return <>
     <PageHeader title="Sources" detail={data ? `${plural(rows.length, 'source')} · ${plural(totalCollected, 'document')}` : undefined}>
-      <div className="flex w-full max-w-2xl items-center gap-2">
-        <label className="relative min-w-0 flex-1">
+      <div className="flex w-full items-center gap-2 sm:w-auto">
+        <label className="relative min-w-0 flex-1 sm:w-64 sm:flex-none">
           <Search className="pointer-events-none absolute top-1/2 left-2.5 size-4 -translate-y-1/2 text-muted-foreground" />
           <Input value={find} onChange={event => setFind(event.target.value)} placeholder="Find a source" aria-label="Find a source by name or address" className="pl-8" />
         </label>
-        <button type="button" aria-pressed={onlyNeedsYou} onClick={() => setOnlyNeedsYou(!onlyNeedsYou)} className={`inline-flex h-9 shrink-0 items-center gap-2 rounded-full px-3 text-[13px] shadow-[inset_0_0_0_1px_var(--rule)] ${onlyNeedsYou ? 'bg-flame-soft text-flame-ink shadow-[inset_0_0_0_1px_var(--flame-line)]' : 'text-muted-foreground hover:text-foreground'}`}>
-          <span className="size-1.5 rounded-full bg-flame" />Needs you<span className="tabular-nums">{waiting.length}</span>
-        </button>
-        <IconButton label="Investigate an address" variant="outline" onClick={() => setInvestigating(true)}><Microscope /></IconButton>
-        <IconButton label="Add a source" variant="outline" onClick={() => setAdding({ id: '', site: '' })}><Plus /></IconButton>
-        {job && <IconButton label="Open the log" variant="outline" onClick={() => open(job.id)}><ScrollText /></IconButton>}
+        {waiting.length > 0 && <button type="button" aria-pressed={onlyNeedsYou} onClick={() => setOnlyNeedsYou(!onlyNeedsYou)} className={`inline-flex h-9 shrink-0 items-center gap-2 rounded-md px-3 text-[13px] font-medium shadow-[inset_0_0_0_1px_var(--input)] ${onlyNeedsYou ? 'bg-flame-soft text-flame-ink shadow-[inset_0_0_0_1px_var(--flame-line)]' : 'text-muted-foreground hover:text-foreground'}`}>
+          <span className="size-1.5 rounded-full bg-flame" /><span className="max-sm:sr-only">Needs you</span><span className="tabular-nums">{waiting.length}</span>
+        </button>}
+        <DropdownMenu>
+          <Tooltip>
+            <TooltipTrigger asChild><DropdownMenuTrigger asChild><Button variant="outline" size="icon" aria-label="Add"><Plus /></Button></DropdownMenuTrigger></TooltipTrigger>
+            <TooltipContent>Add</TooltipContent>
+          </Tooltip>
+          <DropdownMenuContent align="end" className="min-w-52">
+            <DropdownMenuItem onSelect={() => setInvestigating(true)}><Microscope />Investigate an address</DropdownMenuItem>
+            <DropdownMenuItem onSelect={() => setAdding({ id: '', site: '' })}><Plus />Add a source</DropdownMenuItem>
+            <DropdownMenuSeparator />
+            <DropdownMenuItem asChild><Link to="/ingest"><Download />Ingest URLs</Link></DropdownMenuItem>
+          </DropdownMenuContent>
+        </DropdownMenu>
         {/* The one button that starts everything is the one that stops it while it runs. */}
         {job?.stoppable
           ? <StopButton id={job.id} icon />
           : <IconButton label={held ?? 'Run every source'} disabled={busy || !enabled.length} onClick={() => run.mutate({ sources: enabled })}>{run.isPending ? <Spinner /> : <Play />}</IconButton>}
       </div>
     </PageHeader>
-    <div className="grid max-w-5xl gap-6">
+    <div className="grid grid-cols-1 gap-6">
       {job ? <WorkingNow job={job} /> : lane && <LaneBanner holder={lane} />}
       {[error, run.error, each.error].map((error, i) => error && <ErrorBox key={i} error={error} />)}
       <section className="grid">
@@ -133,33 +143,40 @@ export function Sources() {
 export function SourcesSkeleton() {
   return <>
     <PageHeader title="Sources" detail=" ">
-      <div className="flex w-full max-w-2xl items-center gap-2"><Skeleton className="h-9 min-w-0 flex-1 rounded-md" /><Skeleton className="h-9 w-28 rounded-full" /><Button variant="outline" size="icon" disabled><Microscope /></Button><Button variant="outline" size="icon" disabled><Plus /></Button><Button size="icon" disabled><Play /></Button></div>
+      <div className="flex w-full items-center gap-2 sm:w-auto"><Skeleton className="h-9 min-w-0 flex-1 rounded-md sm:w-64 sm:flex-none" /><Button variant="outline" size="icon" disabled><Plus /></Button><Button size="icon" disabled><Play /></Button></div>
     </PageHeader>
-    <div aria-busy className="grid max-w-5xl gap-6">
+    <div aria-busy className="grid grid-cols-1 gap-6">
       <section className="grid">
         <ListHeader />
         {Array.from({ length: 6 }, (_, i) => <div key={i} className={ROW}>
           <span />
           <span className="flex min-w-0 items-center gap-3"><Skeleton className="size-5 rounded-[4px]" /><span className="grid min-w-0 gap-1"><b className="text-sm"><Skeleton mask="hillsborough-transportation" /></b><span className="text-xs"><Skeleton mask="planhillsborough.org" /></span></span></span>
-          <span className="text-sm"><Skeleton mask="Interrupted before the first page" /></span>
+          <span className={`text-sm ${WIDE}`}><Skeleton mask="Interrupted before the first page" /></span>
           <span className="justify-self-end text-sm"><Skeleton mask="19,330" /></span>
-          <span className="justify-self-end text-sm"><Skeleton mask="Oct 13" /></span>
+          <span className={`justify-self-end text-sm ${WIDER}`}><Skeleton mask="Oct 13" /></span>
         </div>)}
       </section>
     </div>
   </>
 }
 
-/** One row of the list and its header share these columns: tick, source, state, documents, collected. */
-const ROW = 'grid grid-cols-[14px_minmax(0,1fr)_minmax(0,1.3fr)_96px_72px] items-center gap-4 border-b px-2 py-3'
+/**
+ * One row of the list and its header share these columns: tick, source, state, documents,
+ * collected. A narrow screen keeps tick, source and documents; the state moves under the
+ * source's name, where the address was.
+ */
+const ROW = 'grid grid-cols-[14px_minmax(0,1fr)_auto] items-center gap-3 border-b px-2 py-2.5 sm:grid-cols-[14px_minmax(0,1fr)_minmax(0,1.2fr)_88px] sm:gap-4 lg:grid-cols-[14px_minmax(0,1fr)_minmax(0,1.2fr)_88px_72px]'
+/** A cell only the wider layouts have room for. */
+const WIDE = 'max-sm:hidden'
+const WIDER = 'max-lg:hidden'
 
 function ListHeader({ all }: { all?: ReactNode }) {
-  return <div className={`${ROW} h-11 py-0 text-xs text-muted-foreground`}>
+  return <div className={`${ROW} h-9 py-0 text-xs font-medium text-muted-foreground`}>
     <span className="flex">{all}</span>
     <span>Source</span>
-    <span>State</span>
+    <span className={WIDE}>State</span>
     <span className="justify-self-end">Documents</span>
-    <span className="justify-self-end">Collected</span>
+    <span className={`justify-self-end ${WIDER}`}>Collected</span>
   </div>
 }
 
@@ -170,18 +187,19 @@ function SourceRow({ source, standing, selected, onSelect }: { source: ListedSou
     <span className="flex min-w-0 items-center gap-3">
       <SourceIcon source={source.id} size={20} />
       <span className="grid min-w-0 gap-0.5">
-        <Link to="/sources/$id" params={{ id: source.id }} className={`truncate text-sm font-semibold after:absolute after:inset-0 ${source.enabled ? '' : 'text-muted-foreground'}`}>{source.id}</Link>
-        <span className="truncate text-xs text-muted-foreground">{hostOf(source.target)}</span>
+        <Link to="/sources/$id" params={{ id: source.id }} className={`truncate text-sm font-medium after:absolute after:inset-0 ${source.enabled ? '' : 'text-muted-foreground'}`}>{source.id}</Link>
+        <span className={`truncate text-xs text-muted-foreground ${WIDE}`}>{hostOf(source.target)}</span>
+        <span className="min-w-0 text-xs sm:hidden"><StandingLine standing={standing} brief /></span>
       </span>
     </span>
-    <StandingLine standing={standing} />
-    <span className="justify-self-end text-sm tabular-nums text-muted-foreground">{source.stages.collected ? number(source.stages.collected) : '—'}</span>
-    <span className="justify-self-end text-sm text-muted-foreground">{source.last_run ? day(source.last_run.started_at) : '—'}</span>
+    <span className={`min-w-0 text-[13px] ${WIDE}`}><StandingLine standing={standing} brief /></span>
+    <span className="justify-self-end text-[13px] tabular-nums text-muted-foreground">{source.stages.collected ? number(source.stages.collected) : '—'}</span>
+    <span className={`justify-self-end text-[13px] text-muted-foreground ${WIDER}`}>{source.last_run ? day(source.last_run.started_at) : '—'}</span>
   </div>
 }
 
 /** A source's mark and the few words beside it: a turning ring while it works, a check when it is done, a dot when it waits or is stuck. */
-function StandingLine({ standing }: { standing: Standing }) {
+function StandingLine({ standing, brief }: { standing: Standing; /** The mark and the words, without the count. */ brief?: boolean }) {
   const mark = {
     working: <span className="grid size-4 shrink-0 place-items-center text-flame"><Spinner /></span>,
     done: <CircleCheck className="size-4 shrink-0 text-moss" aria-hidden />,
@@ -190,10 +208,10 @@ function StandingLine({ standing }: { standing: Standing }) {
     paused: <span className="grid size-4 shrink-0 place-items-center"><span className="size-1.5 rounded-full bg-stone" /></span>,
   }[standing.mark]
   const tone = standing.mark === 'working' ? 'text-flame-ink' : standing.mark === 'done' || standing.mark === 'paused' ? 'text-muted-foreground' : ''
-  return <span className="flex min-w-0 items-center gap-2 text-sm">
+  return <span className="flex min-w-0 items-center gap-2">
     {mark}
     <span className={`truncate ${tone}`} title={standing.words}>{standing.words}</span>
-    {standing.count && <span className="shrink-0 font-mono text-xs text-muted-foreground">{standing.count}</span>}
+    {standing.count && !brief && <span className="shrink-0 font-mono text-xs text-muted-foreground">{standing.count}</span>}
   </span>
 }
 
@@ -204,29 +222,33 @@ const hostOf = (target: string) => target.replace(/^https?:\/\//, '').replace(/\
 const day = (at: string) => new Date(at).toLocaleDateString('en-US', { month: 'short', day: 'numeric' })
 
 /**
- * The run under way, source by source: what each is doing, how far through, and the
- * address it has in hand. After collection the run reads, indexes and embeds for every
- * source at once, and that is one card. A click opens the run's drawer.
+ * The run under way. While it collects, a card a source: what each is doing, how far
+ * through, and the address it has in hand. After collection the run reads, indexes and
+ * embeds for every source at once, and that is one line. A click opens the run's drawer.
  */
 function WorkingNow({ job }: { job: JobState }) {
   const open = useOpenJob()
-  const parts = activeParts(job)
-  const cards: Array<{ key: string; name: ReactNode; at: Pick<JobPart, 'done' | 'total' | 'current' | 'message'> }> = !job.step && parts.length
-    ? parts.map(part => ({ key: part.name, name: <><SourceIcon source={part.name} size={18} /><span className="truncate">{part.name}</span><span className="shrink-0 text-xs font-normal text-flame-ink">{partStage(part)}</span></>, at: part }))
-    : [{ key: job.id, name: <span className="truncate">{jobTitle(job)}</span>, at: job }]
-  return <section className="grid gap-2.5">
-    <div className="flex items-center gap-2.5">
+  const parts = !job.step ? activeParts(job) : []
+  return <section className="grid gap-2">
+    <div className="flex items-center gap-2 text-xs">
       <span className="text-flame"><Pulse /></span>
-      <span className="text-[11px] font-semibold uppercase tracking-[0.08em] text-flame-ink">Working now</span>
-      <span className="min-w-0 flex-1 truncate text-[13px] text-muted-foreground">{job.label}</span>
+      <span className="font-medium text-flame-ink">Working now</span>
+      <span className="min-w-0 flex-1 truncate text-muted-foreground" title={job.label}>{jobScope(job)}</span>
     </div>
-    <div className="grid gap-2.5 sm:grid-cols-2 lg:grid-cols-3">
-      {cards.map(({ key, name, at }) => <button key={key} type="button" onClick={() => open(job.id)} className="grid content-start gap-2 rounded-lg border bg-card p-3 text-left hover:bg-hover">
-        <span className="flex min-w-0 items-center gap-2 text-sm font-semibold">{name}<span className="flex-1" /><span className="shrink-0 font-mono text-xs font-normal text-muted-foreground">{at.total ? `${number(at.done ?? 0)} / ${number(at.total)}` : ''}</span></span>
-        <Bar job={at} thin />
-        <span className="truncate font-mono text-[11px] text-muted-foreground">{at.current ? tail(at.current) : at.message ?? ' '}</span>
-      </button>)}
-    </div>
+    {parts.length
+      ? <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
+        {parts.map(part => <button key={part.name} type="button" onClick={() => open(job.id)} className="grid min-w-0 content-start gap-2 rounded-lg border bg-card p-3 text-left hover:bg-hover">
+          <span className="flex min-w-0 items-center gap-2 text-sm font-medium"><SourceIcon source={part.name} size={18} /><span className="truncate">{part.name}</span><span className="shrink-0 text-xs font-normal text-flame-ink">{partStage(part)}</span><span className="flex-1" /><span className="shrink-0 font-mono text-xs font-normal text-muted-foreground">{part.total ? `${number(part.done ?? 0)} / ${number(part.total)}` : ''}</span></span>
+          <Bar job={part} thin />
+          <span className="truncate font-mono text-[11px] text-muted-foreground">{part.current ? tail(part.current) : part.message ?? ' '}</span>
+        </button>)}
+      </div>
+      : <button type="button" onClick={() => open(job.id)} className="flex min-w-0 flex-wrap items-center gap-x-4 gap-y-2 rounded-lg border bg-card px-3.5 py-3 text-left hover:bg-hover">
+        <span className="text-sm font-medium">{jobTitle(job)}</span>
+        <span className="min-w-24 flex-1"><Bar job={job} /></span>
+        <span className="shrink-0 font-mono text-xs text-muted-foreground">{job.total ? `${number(job.done ?? 0)} / ${number(job.total)}` : job.message}</span>
+        <span className="shrink-0 font-mono text-xs font-medium">{percent(job.done, job.total)}</span>
+      </button>}
   </section>
 }
 
@@ -235,7 +257,7 @@ function Removed({ sources }: { sources: ListedSource[] }) {
   const refresh = useRefresh()
   const restore = useMutation({ mutationFn: (id: string) => api.setSourceRemoved(id, false), onSuccess: refresh })
   return <details className="group text-sm">
-    <summary className="flex cursor-pointer list-none items-center gap-2 text-muted-foreground hover:text-foreground"><span className="transition-transform group-open:rotate-90">›</span>Removed<span className="tabular-nums">{sources.length}</span></summary>
+    <summary className="flex cursor-pointer list-none items-center gap-2 text-[13px] text-muted-foreground hover:text-foreground"><ChevronRight className="size-3.5 transition-transform group-open:rotate-90" />Removed<span className="tabular-nums">{sources.length}</span></summary>
     <p className="pt-2 pb-1 text-[13px] text-muted-foreground">Hidden and never run. Everything they collected is still in the archive and in search.</p>
     {sources.map(source => <div key={source.id} className="flex items-center gap-3 border-b py-2.5">
       <SourceIcon source={source.id} size={18} />
@@ -256,7 +278,7 @@ function LaneBanner({ holder }: { holder: LaneHolder }) {
   const job = useJobs().find(job => !job.outcome && (holder.operation ? job.kind === holder.operation && job.label === holder.sources?.join(', ') : job.id === holder.started_at))
   return <div className="flex items-center gap-3 rounded-lg bg-flame-soft px-4 py-3 text-sm text-flame-ink shadow-[inset_0_0_0_1px_var(--flame-line)]">
     <span className="size-2 shrink-0 animate-pulse rounded-full bg-flame" />
-    <span className="flex-1">{holder.operation ? `${holder.operation} is processing` : 'A run is collecting'} {holder.sources?.length ? holder.sources.join(', ') : 'every enabled source'}, started {when(holder.started_at)}{holder.schedule ? ` by the ${holder.schedule} schedule` : ''}. Another waits for it to finish.</span>
+    <span className="min-w-0 flex-1" title={holder.sources?.join(', ')}>{holder.operation ? `${holder.operation} is processing` : 'A run is collecting'} {holder.sources?.length ? sourcesPhrase(holder.sources) : 'every enabled source'}, started {when(holder.started_at)}{holder.schedule ? ` by the ${holder.schedule} schedule` : ''}. Another waits for it to finish.</span>
     {job && <IconButton size="icon-sm" label="Open the log" variant="outline" onClick={() => open(job.id)}><ScrollText /></IconButton>}
     {job?.stoppable && <StopButton id={job.id} icon />}
   </div>
@@ -293,7 +315,7 @@ function SourceView({ id, detail }: { id: string; detail: SourceDetail }) {
 
   return <>
     <BackToSources />
-    <PageHeader eyebrow={<span className="inline-flex items-center gap-2"><SourceIcon source={id} size={16} />{source.kind === 'channel' ? 'Channel' : 'Website'} · {hostOf(source.target)}</span>} title={id}>
+    <PageHeader title={id} detail={<span className="inline-flex items-center gap-2"><SourceIcon source={id} size={16} />{source.kind === 'channel' ? 'Channel' : 'Website'} · {hostOf(source.target)}</span>}>
       <div className="flex shrink-0 flex-wrap gap-2">
         {source.removed
           ? <IconButton label="Restore it, as it was" disabled={remove.isPending} onClick={() => remove.mutate(false)}><Undo2 /></IconButton>
@@ -315,11 +337,13 @@ function SourceView({ id, detail }: { id: string; detail: SourceDetail }) {
         </DropdownMenu>
       </div>
     </PageHeader>
-    <div className="grid max-w-5xl gap-9">
-      <div className="-mt-3 grid gap-3">
+    <div className="grid grid-cols-1 gap-8">
+      <div className="grid gap-3">
         {source.removed
           ? <p className="text-sm text-muted-foreground">Removed: hidden from the list and never run. Everything it collected is still in the archive. Restore brings it back as it was.</p>
-          : <StandingLine standing={here.mark === 'paused' ? { mark: 'paused', words: 'Paused: a run over every source skips it. Run starts it anyway.' } : here} />}
+          : here.mark === 'working' && job
+            ? <RunStrip job={job} part={job.parts?.find(part => part.name === id)} />
+            : <span className="text-sm"><StandingLine standing={here.mark === 'paused' ? { mark: 'paused', words: 'Paused: a run over every source skips it. Run starts it anyway.' } : here} /></span>}
         {lane && here.mark !== 'working' && <LaneBanner holder={lane} />}
         {[run.error, stage.error, enable.error, remove.error, investigate.error].map((error, i) => error && <ErrorBox key={i} error={error} />)}
       </div>
@@ -360,8 +384,6 @@ function SourceView({ id, detail }: { id: string; detail: SourceDetail }) {
         </More> : null}
         <More title="Links that leave this site"><div className="border-t py-2.5 text-sm"><CrumbsFact id={id} /></div></More>
       </section>
-
-      {here.mark === 'working' && job && <RunStrip job={job} part={job.parts?.find(part => part.name === id)} />}
     </div>
     {settings && <SourceSettings definition={definition} options={detail.settings_options} onClose={() => setSettings(false)} />}
   </>
@@ -370,10 +392,10 @@ function SourceView({ id, detail }: { id: string; detail: SourceDetail }) {
 export function SourceSkeleton({ id }: { id?: string }) {
   return <>
     <BackToSources />
-    <PageHeader eyebrow="Website" title={id ?? '…'}>
+    <PageHeader title={id ?? '…'} detail="Website">
       <div className="flex shrink-0 gap-2"><Button size="icon" disabled><Play /></Button><Button variant="outline" size="icon" disabled><Settings /></Button><Button variant="outline" size="icon" disabled><Ellipsis /></Button></div>
     </PageHeader>
-    <div aria-busy className="grid max-w-5xl gap-9">
+    <div aria-busy className="grid grid-cols-1 gap-9">
       <section className="grid"><SectionRule>Where it stands</SectionRule>{Array.from({ length: 4 }, (_, i) => <Skeleton key={i} className="my-2.5 h-6" />)}</section>
       <section className="grid"><SectionRule>Runs</SectionRule>{Array.from({ length: 3 }, (_, i) => <Skeleton key={i} className="my-2.5 h-6" />)}</section>
     </div>
@@ -404,11 +426,11 @@ function StagesOf({ source, busy, held, pending, onStart }: { source: ListedSour
 function Stand({ label, of, got, main, detail, action }: { label: string; of: number; got: number; main: string; detail: Array<string | false | 0>; action?: ReactNode }) {
   const share = of ? Math.min(1, got / of) : 0
   const said = detail.filter(Boolean).join(' · ')
-  return <div className="grid min-h-12 grid-cols-[88px_140px_minmax(0,1fr)_auto] items-center gap-4 border-b py-2">
-    <span className="text-[11px] font-semibold uppercase tracking-[0.08em] text-muted-foreground">{label}</span>
+  return <div className="grid min-h-12 grid-cols-[76px_minmax(0,1fr)_auto] items-center gap-x-4 gap-y-1.5 border-b py-2.5 sm:grid-cols-[76px_140px_minmax(0,1fr)_auto]">
+    <span className="text-[13px] text-muted-foreground">{label}</span>
     <span className="block h-1 rounded-full bg-track"><i className={`block h-full rounded-full ${share < 1 && of ? 'bg-flame' : 'bg-foreground'}`} style={{ width: `${share * 100}%` }} /></span>
-    <span className="truncate text-sm" title={said}><b className="font-semibold">{main}</b>{said && <span className="text-muted-foreground"> · {said}</span>}</span>
-    {action || <span />}
+    <span className="text-sm max-sm:col-span-3 max-sm:row-start-2 sm:truncate" title={said}><b className="font-medium">{main}</b>{said && <span className="text-muted-foreground"> · {said}</span>}</span>
+    <span className="max-sm:col-start-3 max-sm:row-start-1">{action}</span>
   </div>
 }
 
@@ -416,7 +438,7 @@ function Stand({ label, of, got, main, detail, action }: { label: string; of: nu
 function More({ title, aside, children }: { title: string; aside?: string; children: ReactNode }) {
   const [open, setOpen] = useState(false)
   return <details className="group border-b" onToggle={event => setOpen(event.currentTarget.open)}>
-    <summary className="flex cursor-pointer list-none items-center gap-2.5 py-2.5 text-sm text-muted-foreground hover:text-foreground"><span className="w-2 transition-transform group-open:rotate-90">›</span>{title}{aside && <span className="text-xs">· {aside}</span>}</summary>
+    <summary className="flex cursor-pointer list-none items-center gap-2 py-2.5 text-[13px] text-muted-foreground hover:text-foreground"><ChevronRight className="size-3.5 transition-transform group-open:rotate-90" />{title}{aside && <span className="text-xs">· {aside}</span>}</summary>
     {open && <div className="pb-3 pl-[18px]">{children}</div>}
   </details>
 }
@@ -428,11 +450,11 @@ function RunRow({ attempt }: { attempt: RunAttempt }) {
   const added = attempt.added
   const lost = attempt.subtracted
   const moved = [added.documents && `${number(added.documents)} new`, lost.gone && `${number(lost.gone)} gone`, lost.blocked && `${number(lost.blocked)} blocked`, lost.errored && `${number(lost.errored)} errors`].filter(Boolean).join(' · ')
-  return <div className="grid grid-cols-[8px_128px_minmax(0,1fr)_auto] items-center gap-3 border-b py-2.5 text-sm">
+  return <div className="grid grid-cols-[8px_auto_minmax(0,1fr)] items-center gap-3 border-b py-2.5 text-[13px] sm:grid-cols-[8px_128px_minmax(0,1fr)_auto]">
     <span className={`size-1.5 rounded-full ${outcomeDot[attempt.outcome]}`} />
-    <span>{when(attempt.started_at)}</span>
+    <span className="tabular-nums">{when(attempt.started_at)}</span>
     <span className="truncate text-muted-foreground" title={attempt.detail}>{attempt.outcome === 'interrupted' ? 'stopped' : attempt.outcome === 'ok' ? 'finished' : attempt.outcome} · {moved || attempt.detail || 'nothing new'}</span>
-    <span className="text-xs text-muted-foreground">{attempt.schedule ? `${attempt.schedule} schedule` : attempt.trigger}</span>
+    <span className="text-xs text-muted-foreground max-sm:hidden">{attempt.schedule ? `${attempt.schedule} schedule` : attempt.trigger}</span>
   </div>
 }
 
@@ -440,35 +462,27 @@ function RunRow({ attempt }: { attempt: RunAttempt }) {
 const STAGES = ['discover', 'collect', 'extract', 'index', 'embed']
 
 /**
- * This source's run as it happens, pinned to the bottom of its page: the stage it is in,
- * how far through, and the last lines of its log. In a run over several sources that is
- * this source's part of it until the stages the run does for all of them. The drawer has
- * the whole log.
+ * This source's run as it happens, where its standing would be: the stage it is in of the
+ * five, and how far through. In a run over several sources that is this source's part of
+ * it until the stages the run does for all of them. A click opens the run's drawer, which
+ * has the log.
  */
 function RunStrip({ job, part }: { job: JobState; part?: JobPart }) {
   const open = useOpenJob()
   const at = part && !job.step ? part : job
   const stage = STAGES.indexOf((at.step ?? '').split(' · ').at(-1) ?? '')
-  const lines = job.log.filter(line => (line.type === 'item' || line.type === 'step') && (at === job || line.part === part?.name)).slice(-3)
-  return <section className="sticky bottom-4 z-10 grid gap-3 rounded-lg border bg-background p-4 shadow-lg">
-    <div className="flex items-center gap-3">
+  return <button type="button" onClick={() => open(job.id)} className="grid min-w-0 gap-2.5 rounded-lg border bg-card px-3.5 py-3 text-left hover:bg-hover">
+    <span className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1">
       <span className="text-flame"><Pulse /></span>
-      <b className="text-sm font-semibold">{jobTitle({ kind: job.kind, step: at.step })}</b>
-      {at.total != null && <span className="font-mono text-xs text-muted-foreground">{number(at.done ?? 0)} / {number(at.total)}</span>}
-      <span className="flex flex-1 justify-end gap-1.5 text-xs">
-        {STAGES.map((name, i) => <span key={name} className={`rounded-md px-2 py-0.5 ${i === stage ? 'bg-flame-soft text-flame-ink' : i < stage ? 'text-foreground' : 'text-muted-foreground'}`}>{name}</span>)}
+      <b className="text-sm font-medium text-flame-ink">{jobTitle({ kind: job.kind, step: at.step })}</b>
+      <span className="font-mono text-xs text-muted-foreground">{at.total != null ? `${number(at.done ?? 0)} / ${number(at.total)}` : at.message}</span>
+      <span className="ml-auto flex gap-1 text-xs max-sm:hidden">
+        {STAGES.map((name, i) => <span key={name} className={`rounded px-1.5 py-0.5 ${i === stage ? 'bg-flame-soft font-medium text-flame-ink' : i < stage ? 'text-foreground' : 'text-muted-foreground/70'}`}>{name}</span>)}
       </span>
-    </div>
-    <Bar job={at} thin />
-    <div className="rounded-md bg-terminal py-2 font-mono text-xs leading-[22px]">
-      {lines.map(line => <LogLine key={line.seq} line={line} />)}
-      {!lines.length && <div className="px-5 text-[#B9AE98]">Waiting for the first page…</div>}
-    </div>
-    <div className="flex justify-end gap-2">
-      <IconButton size="icon-sm" label="Open the full log" variant="outline" onClick={() => open(job.id)}><ScrollText /></IconButton>
-      {job.stoppable && <StopButton id={job.id} icon />}
-    </div>
-  </section>
+      <span className="font-mono text-xs font-medium max-sm:ml-auto">{percent(at.done, at.total)}</span>
+    </span>
+    <Bar job={at} />
+  </button>
 }
 
 /**
@@ -494,7 +508,7 @@ function CrumbsFact({ id }: { id: string }) {
 // ── shared ──────────────────────────────────────────────────────────────────
 
 function Facts({ rows }: { rows: Array<[string, ReactNode]> }) {
-  return <dl className="grid grid-cols-[180px_minmax(0,1fr)] text-sm [&_dd]:border-t [&_dd]:py-2 [&_dd]:wrap-anywhere [&_dt]:border-t [&_dt]:py-2 [&_dt]:text-muted-foreground">
+  return <dl className="grid grid-cols-[minmax(0,2fr)_minmax(0,3fr)] gap-x-4 text-[13px] sm:grid-cols-[180px_minmax(0,1fr)] [&_dd]:border-t [&_dd]:py-2 [&_dd]:wrap-anywhere [&_dt]:border-t [&_dt]:py-2 [&_dt]:text-muted-foreground">
     {rows.map(([label, value]) => <Fact key={label} label={label} value={value} />)}
   </dl>
 }

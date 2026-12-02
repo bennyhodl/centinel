@@ -109,7 +109,7 @@ centinel serve
 ```
 
 `serve` fires the configured schedules and serves the workspace at `/web`, so a collection
-that starts on its own shows up under **Working now** in the sidebar, with a log you can
+that starts on its own shows up at the foot of the sidebar, with a log you can
 follow. Or skip the scheduler and put `centinel run` in cron. The incremental behaviour is
 the same either way, because it comes from the store rather than from the runner.
 

@@ -150,7 +150,7 @@ run the corpus again, and a document is sent again whether or not it already has
 
 Every answer is live the moment it is written. A document whose junk probability clears the
 gate is out of search at once, every tag that clears its threshold can be filtered on, and the
-review band waits for a person. The run appears under **Working now** in the sidebar, with a
+review band waits for a person. The run appears at the foot of the sidebar, with a
 log of each document as it is scored, and in [Runs](runs.md).
 
 A request Jev refuses with a rate limit or a server error is tried again, up to four times.

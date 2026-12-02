@@ -20,11 +20,16 @@ function centinelVersion(): string {
 
 const version = centinelVersion()
 
+/// `npm run dev` draws the page from this checkout against a running server: the local
+/// `centinel serve` by default, or the one `CENTINEL_DEV_SERVER` names, so the page can be
+/// worked on against another machine's corpus without building Rust.
+const devServer = process.env.CENTINEL_DEV_SERVER?.replace(/\/$/, '') || 'http://127.0.0.1:8787'
+
 const apiProxy = (): ProxyOptions => ({
-  target: 'http://127.0.0.1:8787',
+  target: devServer,
   changeOrigin: true,
   configure(proxy) {
-    proxy.on('proxyReq', request => request.setHeader('Origin', process.env.CENTINEL_PUBLIC_URL || 'http://127.0.0.1:8787'))
+    proxy.on('proxyReq', request => request.setHeader('Origin', process.env.CENTINEL_PUBLIC_URL || devServer))
   },
 })
 

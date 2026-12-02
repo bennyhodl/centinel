@@ -1,5 +1,5 @@
 /**
- * The Founders on an informed people, for the foot of the sidebar. Each one is from a
+ * The Founders on an informed people, for the foot of the opening page. Each one is from a
  * letter, essay, or speech it can be checked against; the famous ones that are not
  * (Jefferson's "eternal vigilance") stay out.
  */

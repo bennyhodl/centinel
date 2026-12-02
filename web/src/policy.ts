@@ -30,9 +30,6 @@ export function classificationBadges(scores: Record<string, number>, questions: 
   return badges
 }
 
-/** Whether a stored score set holds any current question at all. */
-export const hasScores = (scores: Record<string, number>) => Object.keys(scores).length > 0
-
 /**
  * A rough price before a run starts. English runs near four characters to a token.
  * Text above the sampling limit is counted at the limit. A run follows the chain, so a

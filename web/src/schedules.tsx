@@ -1,11 +1,11 @@
 import { useState } from 'react'
 import { useMutation, useQueryClient, useSuspenseQuery } from '@tanstack/react-query'
-import { Pause, Play, Plus, Trash2 } from 'lucide-react'
+import { CirclePlay, Pause, Pencil, Play, Plus, Trash2 } from 'lucide-react'
 import { api, type ScheduleDefinition, type ScheduleRow } from './api'
 import { queries } from './queries'
 import { useOpenJob } from './jobs'
-import { plural } from './format'
-import { ErrorBox, PageHeader, SectionRule, Spinner } from './ui'
+import { plural, sourcesPhrase } from './format'
+import { Empty, ErrorBox, IconButton, PageHeader, Spinner } from './ui'
 import { Button } from './components/ui/button'
 import { Input } from './components/ui/input'
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from './components/ui/dialog'
@@ -18,21 +18,19 @@ export function Schedules() {
   const [editing, setEditing] = useState<ScheduleDefinition | null>(null)
   const [creating, setCreating] = useState(false)
   return <>
-    <PageHeader title="Schedules" detail="Choose when collection runs and which sources it covers.">
-      <Button onClick={() => { setCreating(true); setEditing(empty) }}><Plus />Add a schedule</Button>
+    <PageHeader title="Schedules" detail={plural(data.schedules.length, 'schedule')} hint="When collection runs on its own, and which sources each run covers.">
+      <IconButton label="Add a schedule" onClick={() => { setCreating(true); setEditing(empty) }}><Plus /></IconButton>
     </PageHeader>
-    <div className="grid max-w-5xl gap-7">
-      {!data.scheduler.enabled && <p role="status" className="rounded-md border bg-muted p-4 text-sm">Automatic collection is off ({data.scheduler.disabled_reason}). Changes are saved for the next scheduled server. Run now starts a manual collection.</p>}
-      <section>
-        <SectionRule aside={plural(data.schedules.length, 'schedule')}>Collection times</SectionRule>
-        {data.schedules.length === 0 && <p className="py-8 text-sm text-muted-foreground">No schedules yet. Add one to collect sources on a regular cadence.</p>}
-        {data.schedules.map(row => <Schedule key={row.definition.id} row={row} laneHeld={Boolean(data.running)} automatic={data.scheduler.enabled} onEdit={() => { setCreating(false); setEditing(row.definition) }} />)}
-      </section>
+    <div className="grid grid-cols-1 gap-4">
+      {!data.scheduler.enabled && <p role="status" className="rounded-lg bg-muted px-4 py-3 text-[13px] text-muted-foreground">Automatic collection is off ({data.scheduler.disabled_reason}). Changes are saved for the next scheduled server; the run button still starts a collection by hand.</p>}
+      {data.schedules.length === 0 && <Empty>No schedules yet. Add one to collect sources on a regular cadence.</Empty>}
+      {data.schedules.map(row => <Schedule key={row.definition.id} row={row} laneHeld={Boolean(data.running)} automatic={data.scheduler.enabled} onEdit={() => { setCreating(false); setEditing(row.definition) }} />)}
     </div>
     {editing && <ScheduleEditor definition={editing} creating={creating} automatic={data.scheduler.enabled} onClose={() => setEditing(null)} />}
   </>
 }
 
+/** One schedule as a card: its name and state with what can be done to it, then when it fires, over what, and how the last one went. */
 function Schedule({ row, laneHeld, automatic, onEdit }: { row: ScheduleRow; laneHeld: boolean; automatic: boolean; onEdit: () => void }) {
   const { definition: schedule, status, next } = row
   const client = useQueryClient()
@@ -44,26 +42,30 @@ function Schedule({ row, laneHeld, automatic, onEdit }: { row: ScheduleRow; lane
   const [removing, setRemoving] = useState(false)
   const error = enable.error ?? remove.error ?? run.error
   const busy = enable.isPending || remove.isPending || run.isPending
-  return <article className="grid gap-4 border-b py-5 md:grid-cols-[1fr_1fr]">
-    <div className="grid content-start gap-2">
-      <div className="flex items-center gap-3"><h2 className="font-semibold">{schedule.id}</h2><span className="text-xs text-muted-foreground">{status.running ? 'Collecting' : !status.enabled ? 'Paused' : automatic ? 'Active' : 'Saved'}</span></div>
-      <p className="text-sm"><code className="font-mono">{schedule.cron}</code><span className="ml-3 text-muted-foreground">{status.tz}</span></p>
-      <p className="text-sm text-muted-foreground">{schedule.sources?.length ? schedule.sources.join(', ') : 'Every enabled source'}</p>
-      <p className="text-xs text-muted-foreground">Last outcome: {status.last_outcome ?? 'Never run'}{status.last_fire && ` · ${fireTime(status.last_fire, status.tz)}`}</p>
-      <div className="flex flex-wrap gap-2 pt-1">
-        <Button size="sm" variant="outline" onClick={onEdit} disabled={busy}>Edit</Button>
-        <Button size="sm" variant="outline" onClick={() => enable.mutate()} disabled={busy}>{status.enabled ? <Pause /> : <Play />}{status.enabled ? 'Pause' : 'Resume'}</Button>
-        <Button size="sm" variant="outline" disabled={laneHeld || busy} title={laneHeld ? 'Another collection holds the lane' : undefined} onClick={() => run.mutate()}>{run.isPending ? <Spinner /> : <Play />}Run now</Button>
-        <Button size="sm" variant="ghost" disabled={busy} onClick={() => setRemoving(true)}><Trash2 />Remove</Button>
-      </div>
-      {removing && <div className="flex flex-wrap items-center gap-2 text-sm"><span>Remove this schedule? Collection history stays.</span><Button size="sm" variant="destructive" disabled={busy} onClick={() => remove.mutate()}>Remove schedule</Button><Button size="sm" variant="ghost" onClick={() => setRemoving(false)}>Cancel</Button></div>}
-      {error && <ErrorBox error={error} />}
+  const [state, dot] = status.running ? ['Collecting', 'bg-flame'] : !status.enabled ? ['Paused', 'bg-stone'] : automatic ? ['Active', 'bg-moss'] : ['Saved', 'bg-stone']
+  return <article className="rounded-lg border">
+    <div className="flex min-h-13 flex-wrap items-center gap-x-3 gap-y-2 px-4 py-2">
+      <h2 className="text-sm font-semibold">{schedule.id}</h2>
+      <span className="inline-flex items-center gap-1.5 text-xs text-muted-foreground"><span className={`size-1.5 rounded-full ${dot}`} />{state}</span>
+      <span className="ml-auto flex gap-1">
+        {removing
+          ? <><span className="self-center pr-1 text-[13px] text-muted-foreground">Remove it? History stays.</span><Button size="sm" variant="destructive" disabled={busy} onClick={() => remove.mutate()}>Remove</Button><Button size="sm" variant="ghost" onClick={() => setRemoving(false)}>Cancel</Button></>
+          : <>
+            <IconButton size="icon-sm" variant="ghost" label={laneHeld ? 'Another collection holds the lane' : 'Run now'} disabled={laneHeld || busy} onClick={() => run.mutate()}>{run.isPending ? <Spinner /> : <Play />}</IconButton>
+            <IconButton size="icon-sm" variant="ghost" label={status.enabled ? 'Pause' : 'Resume'} disabled={busy} onClick={() => enable.mutate()}>{status.enabled ? <Pause /> : <CirclePlay />}</IconButton>
+            <IconButton size="icon-sm" variant="ghost" label="Edit" disabled={busy} onClick={onEdit}><Pencil /></IconButton>
+            <IconButton size="icon-sm" variant="ghost" label="Remove" disabled={busy} onClick={() => setRemoving(true)}><Trash2 /></IconButton>
+          </>}
+      </span>
     </div>
-    <div className="grid content-start gap-2 border-l pl-5">
-      <p className="text-xs text-muted-foreground">{status.enabled && automatic ? 'Next three collections' : 'Cadence preview, automatic collection is off'}</p>
-      <ol className="grid gap-1.5 text-sm tabular-nums">{next.map(time => <li key={time}><time dateTime={time}>{fireTime(time, status.tz)}</time></li>)}</ol>
-      {status.problem && <p className="text-sm text-destructive">{status.problem}</p>}
-    </div>
+    <dl className="grid grid-cols-[72px_minmax(0,1fr)] gap-x-4 gap-y-2.5 border-t px-4 py-3.5 text-[13px] [&_dt]:text-muted-foreground">
+      <dt>When</dt><dd><code className="font-mono">{schedule.cron}</code><span className="ml-2 text-muted-foreground">{status.tz}</span></dd>
+      <dt>Sources</dt><dd className="truncate" title={schedule.sources?.join(', ')}>{schedule.sources?.length ? sourcesPhrase(schedule.sources) : 'Every enabled source'}</dd>
+      <dt>{status.enabled && automatic ? 'Next' : 'Would fire'}</dt><dd className="flex flex-wrap gap-x-4 gap-y-1 tabular-nums">{next.map((time, i) => <time key={time} dateTime={time} className={i ? 'text-muted-foreground' : ''}>{fireTime(time, status.tz)}</time>)}</dd>
+      <dt>Last</dt><dd>{status.last_outcome ?? 'Never run'}{status.last_fire && <span className="text-muted-foreground"> · {fireTime(status.last_fire, status.tz)}</span>}</dd>
+    </dl>
+    {status.problem && <p className="border-t px-4 py-3 text-[13px] text-destructive">{status.problem}</p>}
+    {error && <div className="border-t px-4"><ErrorBox error={error} /></div>}
   </article>
 }
 

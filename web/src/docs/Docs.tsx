@@ -1,6 +1,7 @@
 import React, { useEffect } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { Link, useLocation, useParams } from '@tanstack/react-router'
+import { ChevronDown } from 'lucide-react'
 import Markdown from 'react-markdown'
 import rehypeSlug from 'rehype-slug'
 import remarkGfm from 'remark-gfm'
@@ -26,13 +27,17 @@ export function Docs() {
     else window.scrollTo(0, 0)
   }, [slug, hash, source])
 
+  const chapters = parts.map((part, index) => <section key={index}>
+    {part.title && <h2>{part.title}</h2>}
+    <ul>{part.pages.map(item => <li key={item.slug}><Link to="/docs/$" params={{ _splat: item.slug }} activeOptions={{ exact: true }}>{item.title}</Link></li>)}</ul>
+  </section>)
   return <div className="docs">
-    <aside className="docs-nav" aria-label="Documentation pages">
-      {parts.map((part, index) => <section key={index}>
-        {part.title && <h2>{part.title}</h2>}
-        <ul>{part.pages.map(item => <li key={item.slug}><Link to="/docs/$" params={{ _splat: item.slug }} activeOptions={{ exact: true }}>{item.title}</Link></li>)}</ul>
-      </section>)}
-    </aside>
+    {/* Beside the page on a desk. On a narrow screen the chapters fold away under the page's name, so the page comes first. */}
+    <aside className="docs-nav docs-beside" aria-label="Documentation pages">{chapters}</aside>
+    <details key={slug} className="docs-contents">
+      <summary><span>{page?.title ?? 'Documentation'}</span><ChevronDown className="size-4" /></summary>
+      <nav className="docs-nav" aria-label="Documentation pages">{chapters}</nav>
+    </details>
     <article className="docs-article">
       {page && exists
         ? source

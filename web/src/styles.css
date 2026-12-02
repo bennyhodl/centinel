@@ -15,7 +15,7 @@
 
 :root {
     /* Candlelit: the watchman's candle on a dark rampart, ink on parchment. */
-    --ground: #E9E1CF;
+    --ground: #F1EDE4;
     --parchment: #F4EEE1;
     --flame: #C8761E;
     --flame-ink: #8A4A0E;
@@ -24,7 +24,7 @@
     --flame-line: #F0D6B0;
     --flame-halo: #F6D9B4;
     --flame-faint: #EBD3B4;
-    --rule: #E2DACB;
+    --rule: #EAE5DB;
     /* Quiet surfaces: a row under the pointer, the canvas, a progress track, and the
        stone grey of things that are there but not the point. */
     --hover: #FBF9F4;
@@ -49,13 +49,13 @@
     --moss: #3E6539;
     --moss-soft: #E6EFE3;
     --moss-line: #C8DBC3;
-    --sidebar: #F4EEE1;
+    --sidebar: #F1EDE4;
     --sidebar-foreground: #1A1712;
     --sidebar-primary: #1A1712;
     --sidebar-primary-foreground: #F4EEE1;
-    --sidebar-accent: #FFFFFF;
+    --sidebar-accent: #E4DED1;
     --sidebar-accent-foreground: #1A1712;
-    --sidebar-border: #DCD2BE;
+    --sidebar-border: #E0D9CB;
     --sidebar-ring: #C8761E;
     --radius: 0.5rem;
     --background: #FFFFFF;
@@ -75,7 +75,7 @@
     --destructive: #9B2C1F;
     --destructive-line: #E2B1A8;
     --destructive-soft: #F7E1DC;
-    --border: #E2DACB;
+    --border: #EAE5DB;
     --input: #CFC6B5;
     --ring: #C8761E;
     --chart-1: #1A1712;
@@ -101,7 +101,7 @@
     --flame-line: #5A3D1E;
     --flame-halo: #553718;
     --flame-faint: #6E4C27;
-    --rule: #2F2922;
+    --rule: #2C2620;
     --hover: #26211B;
     --canvas: #1A1713;
     --dot: #3A332A;
@@ -118,17 +118,17 @@
     --moss: #95BD8F;
     --moss-soft: #1C281B;
     --moss-line: #344A31;
-    --sidebar: #1B1814;
+    --sidebar: #110F0C;
     --sidebar-foreground: #EDE5D6;
     --sidebar-primary: #EDE5D6;
     --sidebar-primary-foreground: #1B1814;
-    --sidebar-accent: #2A241E;
+    --sidebar-accent: #25201A;
     --sidebar-accent-foreground: #EDE5D6;
     --sidebar-border: #2B251F;
     --sidebar-ring: #E39440;
-    --background: #211D18;
+    --background: #1C1915;
     --foreground: #EDE5D6;
-    --card: #211D18;
+    --card: #1C1915;
     --card-foreground: #EDE5D6;
     --popover: #26211C;
     --popover-foreground: #EDE5D6;
@@ -143,7 +143,7 @@
     --destructive: #E8806F;
     --destructive-line: #6B3229;
     --destructive-soft: #3B1F1A;
-    --border: #322B24;
+    --border: #2C2620;
     --input: #4A4135;
     --ring: #E39440;
     --chart-1: #EDE5D6;
@@ -303,15 +303,19 @@ html:active-view-transition-type(back)::view-transition-new(page) { animation-na
 /* Documentation: the Markdown chapters, rendered by docs/Docs.tsx. The prose is a document's
    own text, so it takes the reading face. Tailwind's preflight strips list markers and
    heading sizes, so both are set here. */
-.docs { display: grid; grid-template-columns: minmax(220px, 1fr) minmax(0, 860px) minmax(0, 1fr); gap: 56px; align-items: start; }
-.docs-nav { position: sticky; top: 32px; max-height: calc(100vh - 64px); overflow-y: auto; display: grid; gap: 22px; }
-.docs-nav h2 { margin: 0 0 6px; padding: 0 10px; font-size: 11px; font-weight: 600; letter-spacing: .08em; text-transform: uppercase; color: var(--muted-foreground); }
+.docs { display: grid; grid-template-columns: 208px minmax(0, 760px); gap: 56px; align-items: start; }
+.docs-nav { position: sticky; top: 28px; max-height: calc(100vh - 56px); overflow-y: auto; display: grid; gap: 18px; }
+.docs-nav h2 { margin: 0 0 4px; padding: 0 10px; font-size: 11px; font-weight: 500; color: var(--muted-foreground); }
 .docs-nav ul { list-style: none; margin: 0; padding: 0; display: grid; gap: 1px; }
-.docs-nav a { display: block; padding: 6px 10px; border-radius: 6px; font-size: 14px; color: var(--muted-foreground); text-decoration: none; }
+.docs-nav a { display: block; padding: 5px 10px; border-radius: 6px; font-size: 13px; color: var(--muted-foreground); text-decoration: none; }
 .docs-nav a:hover { background: var(--hover); color: var(--foreground); }
-.docs-nav a.active { background: var(--muted); color: var(--foreground); font-weight: 600; }
-.docs-article { grid-column: 2; min-width: 0; font-family: var(--font-reading); font-size: 17px; line-height: 28px; }
-.docs-article h1 { margin: 0 0 24px; font: 400 40px/44px var(--font-serif); letter-spacing: -.01em; }
+.docs-nav a.active { background: var(--muted); color: var(--foreground); font-weight: 500; }
+.docs-contents summary { display: flex; align-items: center; justify-content: space-between; gap: 12px; height: 40px; padding: 0 12px; border: 1px solid var(--border); border-radius: 8px; font-size: 14px; font-weight: 500; list-style: none; cursor: pointer; }
+.docs-contents summary::-webkit-details-marker { display: none; }
+.docs-contents[open] summary svg { rotate: 180deg; }
+.docs-contents .docs-nav { position: static; max-height: none; padding: 12px 0 0; }
+.docs-article { min-width: 0; font-family: var(--font-reading); font-size: 17px; line-height: 28px; }
+.docs-article h1 { margin: 0 0 20px; font: 400 34px/40px var(--font-serif); letter-spacing: -.01em; }
 .docs-article h2 { margin: 40px 0 12px; font: 400 26px/32px var(--font-serif); scroll-margin-top: 24px; }
 .docs-article h3 { margin: 28px 0 8px; font: 600 15px/22px var(--font-sans); scroll-margin-top: 24px; }
 .docs-article p, .docs-article ul, .docs-article ol, .docs-article blockquote, .docs-article pre, .docs-article table { margin: 0 0 16px; }
@@ -330,8 +334,8 @@ html:active-view-transition-type(back)::view-transition-new(page) { animation-na
 .docs-article hr { margin: 36px 0; border: 0; border-top: 1px solid var(--rule); }
 .docs-article img { width: 100%; height: auto; border-radius: 8px; }
 .docs-missing { margin: 0; color: var(--muted-foreground); }
-@media (max-width: 900px) {
-  .docs { grid-template-columns: minmax(0, 1fr); gap: 28px; }
-  .docs-article { grid-column: auto; }
-  .docs-nav { position: static; max-height: none; }
+@media (min-width: 1024px) { .docs-contents { display: none; } }
+@media (max-width: 1023px) {
+  .docs { grid-template-columns: minmax(0, 1fr); gap: 24px; }
+  .docs-beside { display: none; }
 }

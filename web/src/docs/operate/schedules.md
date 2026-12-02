@@ -106,10 +106,11 @@ centinel history --run 8f3c         # one run, by id or unambiguous prefix — t
 `history` covers **manual runs too**, not only scheduled ones. It is a record of attempts.
 
 While a run is going — scheduled, started from the page, or typed in a terminal — the
-workspace shows it under **Working now**, with its stage, its count, a live log and a Stop
-button, whichever process on the store is running it. A run over several sources shows
-each one on a row of its own, with its own stage and count; in the run's drawer, clicking a
-source shows only its lines of the log. `history` is what is left afterwards.
+workspace shows it at the foot of the sidebar and under **Working now** on the Sources
+page, with its stage and its count; clicking it opens the run's drawer, with a live log and a
+Stop button, whichever process on the store is running it. A run over several sources lists
+the ones under way, each with its own stage and count, and the rest under **All**; clicking
+a source shows only its lines of the log. `history` is what is left afterwards.
 See [The server](serve.md).
 
 One record per **attempt**, not per success. A crash leaves evidence: the record is

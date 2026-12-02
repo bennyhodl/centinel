@@ -1,10 +1,10 @@
 import { createContext, lazy, Suspense, useContext, useEffect, useState, type ReactNode } from 'react'
 import { useQuery, useQueryClient, type QueryKey } from '@tanstack/react-query'
 import { jobEventsUrl, type JobEvent, type JobState } from './api'
-import { activeJobs, activeParts, foldJob, jobTitle, partStage } from './job-state'
-import { number, tail } from './format'
+import { activeJobs, foldJob, jobTitle } from './job-state'
+import { percent } from './format'
 import { queries } from './queries'
-import { SidebarMenu, SidebarMenuButton, SidebarMenuItem } from '@/components/ui/sidebar'
+import { SidebarMenu, SidebarMenuBadge, SidebarMenuButton, SidebarMenuItem } from '@/components/ui/sidebar'
 
 const JobDrawer = lazy(() => import('./job-drawer'))
 
@@ -135,60 +135,37 @@ export function JobDrawerProvider({ children }: { children: ReactNode }) {
 }
 
 /**
- * What is running right now, from any page: what each job is doing and how far along. In
- * the collapsed rail, one mark that says something runs and opens the oldest of it.
+ * What is running right now, from any page: one line a job, a ring for how far along and
+ * the share beside it. A click opens the job. The collapsed rail keeps the ring.
  */
 export function WorkingNow() {
   const open = useOpenJob()
   const running = activeJobs(useJobs())
   if (!running.length) return null
-  const first = running[0]
-  return <>
-    <div className="grid gap-1 border-t pt-3 group-data-[collapsible=icon]:hidden">
-      <span className="mb-1 inline-flex items-center gap-2 text-[11px] font-semibold uppercase tracking-[0.08em] text-flame-ink"><span className="size-1.5 rounded-full bg-flame shadow-[0_0_0_3px_var(--flame-halo)]" />Working now</span>
-      {running.map(job => <button key={job.id} type="button" onClick={() => open(job.id)} className="grid gap-1 rounded-md px-1.5 py-1 text-left text-[13px] hover:bg-background">
-        <span className="flex justify-between gap-2"><span className="truncate">{jobTitle(job)}</span><span className="shrink-0 font-mono text-xs text-muted-foreground">{count(job)}</span></span>
-        {apart(job)
-          ? activeParts(job).map(part => <span key={part.name} className="grid gap-0.5">
-            <span className="flex justify-between gap-2 text-xs"><span className="truncate text-muted-foreground">{part.name}</span><span className="shrink-0 font-mono text-[11px] text-muted-foreground">{count(part) || partStage(part)}</span></span>
-            <Bar job={part} thin />
-          </span>)
-          : <Bar job={job} thin />}
-        {job.current && <span className="truncate font-mono text-[11px] text-muted-foreground">{tail(job.current)}</span>}
-      </button>)}
-    </div>
-    <SidebarMenu className="-mx-1 hidden group-data-[collapsible=icon]:flex">
-      <SidebarMenuItem>
-        <SidebarMenuButton onClick={() => open(first.id)} tooltip={[jobTitle(first), count(first), running.length > 1 && `${running.length - 1} more`].filter(Boolean).join(' · ')} className="h-9">
-          <Ring job={first} /><span>Working now</span>
-        </SidebarMenuButton>
-      </SidebarMenuItem>
-    </SidebarMenu>
-  </>
+  return <SidebarMenu className="gap-px">
+    {running.map(job => <SidebarMenuItem key={job.id}>
+      <SidebarMenuButton onClick={() => open(job.id)} tooltip={[jobTitle(job), percent(job.done, job.total)].filter(Boolean).join(' · ')} className="h-8 gap-2.5 text-[13px] font-medium text-flame-ink hover:text-flame-ink">
+        <Ring job={job} /><span>{jobTitle(job)}</span>
+      </SidebarMenuButton>
+      <SidebarMenuBadge className="top-1.5 text-[11px] font-medium tabular-nums text-flame-ink/80">{percent(job.done, job.total)}</SidebarMenuBadge>
+    </SidebarMenuItem>)}
+  </SidebarMenu>
 }
 
-/** A job's progress as a ring around the live dot, for the collapsed rail. */
+/** A job's progress as a ring around the live dot. */
 function Ring({ job }: { job: JobState }) {
   const done = job.total ? (job.done ?? 0) / job.total : 0
   return <span className="relative grid size-4 shrink-0 place-items-center">
     <svg viewBox="0 0 16 16" className="absolute inset-0 -rotate-90">
-      <circle cx="8" cy="8" r="7" fill="none" strokeWidth="2" className="stroke-track" />
+      <circle cx="8" cy="8" r="7" fill="none" strokeWidth="2" className="stroke-flame-line" />
       <circle cx="8" cy="8" r="7" fill="none" strokeWidth="2" pathLength={1} strokeDasharray={`${done} 1`} className="stroke-flame transition-[stroke-dasharray] duration-(--motion-progress) ease-out" />
     </svg>
-    <span className="size-1.5 animate-pulse rounded-full bg-flame" />
+    <span className="size-1.5 animate-pulse rounded-full bg-flame motion-reduce:animate-none" />
   </span>
 }
 
-/** How far a job or one of its parts is through its work list. */
-type Counted = Pick<JobState, 'done' | 'total' | 'outcome'>
-
-const count = (job: Counted) => job.total ? `${number(job.done ?? 0)}/${number(job.total)}` : ''
-
-/** Whether a job is being followed part by part right now: parts under way, and no stage of its own yet. */
-const apart = (job: JobState) => !job.step && !job.outcome && activeParts(job).length > 0
-
 /** How far through its work list a job, or one part of it, is. */
-export function Bar({ job, thin }: { job: Counted; thin?: boolean }) {
+export function Bar({ job, thin }: { job: Pick<JobState, 'done' | 'total' | 'outcome'>; thin?: boolean }) {
   const width = job.total ? (job.done ?? 0) / job.total * 100 : 0
   return <span className={`block rounded-full bg-track ${thin ? 'h-1' : 'h-1.5'}`}>
     <i className="block h-full rounded-full bg-foreground transition-[width] duration-(--motion-progress) ease-out" style={{ width: `${job.outcome ? 100 : width}%` }} />

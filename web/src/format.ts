@@ -14,8 +14,16 @@ export const seconds = (ms?: number | null) => {
   if (ms < 1_000) return `${Math.max(0, Math.round(ms))} ms`
   if (ms < 60_000) return `${(ms / 1_000).toFixed(1)} s`
   const minutes = Math.floor(ms / 60_000)
-  return `${minutes} min ${Math.round((ms % 60_000) / 1_000)} s`
+  if (minutes < 60) return `${minutes} min ${Math.round((ms % 60_000) / 1_000)} s`
+  return `${Math.floor(minutes / 60)} h ${minutes % 60} min`
 }
+/** How much of a work list is done, as a whole percentage. Nothing when the list has no length yet. */
+export const percent = (done: number | undefined, total: number | undefined) => total ? `${Math.floor((done ?? 0) / total * 100)}%` : ''
+/**
+ * A set of sources in a few words: one or two by name, more by count. Never the whole
+ * list, which for a run over every source is eighty names.
+ */
+export const sourcesPhrase = (names: string[]) => names.length > 2 ? `${number(names.length)} sources` : names.join(' and ')
 /** Bytes, in the unit that keeps the number short. */
 export const bytes = (n: number) => n < 1024 ? `${n} B` : n < 1024 * 1024 ? `${(n / 1024).toFixed(1)} KB` : `${(n / 1024 / 1024).toFixed(1)} MB`
 /** A server timestamp to the minute, as the server wrote it: `2026-10-13 12:00`. */

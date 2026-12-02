@@ -51,7 +51,7 @@ function Consent() {
     </EntryHeading>
     <div className="rounded-lg border">
       <div className="border-b px-4 py-3">
-        <p className="text-[11px] font-semibold uppercase tracking-[0.08em] text-muted-foreground">Client</p>
+        <p className="text-xs font-medium text-muted-foreground">Client</p>
         <p className="mt-0.5 truncate font-mono text-xs" title={request.get('client_id') ?? ''}>{request.get('client_id')}</p>
       </div>
       <ul className="grid gap-2.5 px-4 py-3 text-sm">

@@ -1,9 +1,10 @@
 import React from 'react'
 import { Link } from '@tanstack/react-router'
-import { ChevronLeft, CircleHelp } from 'lucide-react'
+import { ChevronLeft, ChevronRight, CircleHelp } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Badge } from '@/components/ui/badge'
 import { Alert, AlertDescription } from '@/components/ui/alert'
+import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
 import type { Account, DocumentIdentity } from './api'
 import { decisionLabels, type Decision } from './policy'
@@ -53,21 +54,38 @@ export function documentTransition(doc: DocumentIdentity): React.CSSProperties {
   return { viewTransitionName: documentTransitionName(doc) }
 }
 
-export function PageHeader({ eyebrow, title, detail, titleStyle, children }: { eyebrow?: React.ReactNode; title: string; detail?: string; titleStyle?: React.CSSProperties; children?: React.ReactNode }) {
-  return <header className="mb-7 flex flex-col justify-between gap-6 sm:flex-row sm:items-end">
+/**
+ * How every page opens: its name, the few numbers that say where it stands, and what can
+ * be done from it on the right. `detail` is for those numbers. What the page is for goes
+ * in `hint`, behind a mark beside the title, so it is there for whoever asks and not read
+ * on every visit.
+ */
+export function PageHeader({ eyebrow, title, detail, hint, titleStyle, children }: { eyebrow?: React.ReactNode; title: string; detail?: React.ReactNode; hint?: string; titleStyle?: React.CSSProperties; children?: React.ReactNode }) {
+  return <header className="mb-6 flex flex-wrap items-end justify-between gap-x-6 gap-y-3">
     <div className="min-w-0">
-      {eyebrow && <div className="mb-2 text-[13px] text-muted-foreground">{eyebrow}</div>}
-      <h1 className="w-fit font-serif text-[40px] leading-[44px] tracking-[-0.01em] wrap-anywhere" style={titleStyle}>{title}</h1>
-      {detail && <p className="mt-2 text-sm text-muted-foreground">{detail}</p>}
+      {eyebrow && <div className="mb-1.5 text-[13px] text-muted-foreground">{eyebrow}</div>}
+      <div className="flex items-center gap-2">
+        <h1 className="w-fit font-serif text-[30px] leading-9 tracking-[-0.01em] wrap-anywhere" style={titleStyle}>{title}</h1>
+        {hint && <Hint>{hint}</Hint>}
+      </div>
+      {detail && <p className="mt-0.5 text-[13px] text-muted-foreground">{detail}</p>}
     </div>
     {children}
   </header>
 }
 
-/** A ruled section label, the small caps line every list and panel starts with. */
+/** A question mark that answers when pressed: what this is, in a sentence or two. Works under a finger as under a pointer. */
+export function Hint({ children }: { children: React.ReactNode }) {
+  return <Popover>
+    <PopoverTrigger aria-label="What is this?" className="grid size-6 shrink-0 place-items-center rounded-full text-muted-foreground/70 outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/50"><CircleHelp className="size-4" /></PopoverTrigger>
+    <PopoverContent align="start" className="w-72 p-3 text-[13px] leading-5 text-muted-foreground">{children}</PopoverContent>
+  </Popover>
+}
+
+/** The quiet label a list or panel starts with, and what is worth saying beside it. */
 export function SectionRule({ children, aside }: { children: React.ReactNode; aside?: React.ReactNode }) {
-  return <div className="flex h-8 items-center justify-between border-b border-foreground">
-    <span className="text-[11px] font-semibold uppercase tracking-[0.08em] text-muted-foreground">{children}</span>
+  return <div className="flex min-h-9 items-center justify-between gap-3 border-b">
+    <span className="text-xs font-medium text-muted-foreground">{children}</span>
     {aside && <span className="text-xs text-muted-foreground">{aside}</span>}
   </div>
 }
@@ -100,6 +118,15 @@ export function IconButton({ label, children, ...props }: { label: string } & Re
   </Tooltip>
 }
 
+/** Where a long list is, and the way to the page either side. One for every list that has pages. */
+export function Pager({ page, pages, onPage }: { page: number; pages: number; onPage: (page: number) => void }) {
+  return <div className="flex items-center justify-end gap-1 py-3 text-[13px] text-muted-foreground">
+    <span className="mr-2 tabular-nums">Page {page.toLocaleString()} of {pages.toLocaleString()}</span>
+    <IconButton label="Previous page" variant="outline" size="icon-sm" disabled={page <= 1} onClick={() => onPage(page - 1)}><ChevronLeft /></IconButton>
+    <IconButton label="Next page" variant="outline" size="icon-sm" disabled={page >= pages} onClick={() => onPage(page + 1)}><ChevronRight /></IconButton>
+  </div>
+}
+
 export function ErrorBox({ error }: { error: Error }) { return <Alert variant="destructive" className="my-3"><AlertDescription>{error.message}</AlertDescription></Alert> }
 export function Empty({ children }: { children: React.ReactNode }) { return <div className="grid place-items-center gap-3 p-12 text-center text-sm text-muted-foreground [&_svg]:size-6"><CircleHelp /><p>{children}</p></div> }
 
@@ -107,10 +134,14 @@ export function DocumentLink({ doc, children, className }: { doc: DocumentIdenti
   return <Link className={className} to="/document/$sha" params={{ sha: doc.derived_sha }} search={{ source: doc.source, resource: doc.resource }} onClick={event => event.stopPropagation()}>{children}</Link>
 }
 
+/** The track a row of choices sits in, and one choice on it: lifted off the track when it is the one chosen. Tabs made of links wear the same. */
+export const SEGMENTS = 'inline-flex w-fit max-w-full flex-wrap gap-0.5 rounded-lg bg-muted p-0.5'
+export const SEGMENT = 'inline-flex h-7 items-center rounded-md px-3 text-[13px] whitespace-nowrap text-muted-foreground outline-none transition-colors duration-(--motion-micro) hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/50 aria-checked:bg-background aria-checked:font-medium aria-checked:text-foreground aria-checked:shadow-xs aria-selected:bg-background aria-selected:font-medium aria-selected:text-foreground aria-selected:shadow-xs data-[status=active]:bg-background data-[status=active]:font-medium data-[status=active]:text-foreground data-[status=active]:shadow-xs'
+
 /** A row of mutually exclusive buttons, for choices short enough to show all at once. */
 export function Segmented<T extends string>({ value, options, onChange, label, small }: { value: T; options: Array<[T, string]>; onChange: (value: T) => void; label: string; small?: boolean }) {
-  return <div className={`inline-flex flex-wrap gap-1 rounded-md bg-muted p-1 ${small ? 'text-xs' : ''}`} role="radiogroup" aria-label={label}>
-    {options.map(([option, text]) => <Button type="button" size={small ? 'sm' : 'default'} variant={option === value ? 'default' : 'ghost'} role="radio" aria-checked={option === value} key={option} onClick={() => onChange(option)}>{text}</Button>)}
+  return <div className={SEGMENTS} role="radiogroup" aria-label={label}>
+    {options.map(([option, text]) => <button type="button" role="radio" aria-checked={option === value} key={option} onClick={() => onChange(option)} className={`${SEGMENT} ${small ? 'h-7' : 'h-8'}`}>{text}</button>)}
   </div>
 }
 

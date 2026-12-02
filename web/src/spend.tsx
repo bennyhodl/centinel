@@ -43,7 +43,7 @@ export function Spend() {
   const unpriced = models.filter(m => m.unpriced > 0)
   const selected = models.find(m => m.model === open)
 
-  return <div className="mx-auto w-full max-w-5xl">
+  return <div>
     <SpendHeader />
     {query.error ? <ErrorBox error={query.error} /> : !query.data ? <FiguresSkeleton /> : <div className="flex flex-col gap-8">
       <section className="grid gap-6 lg:grid-cols-[minmax(0,18rem)_minmax(0,1fr)]">
@@ -254,7 +254,7 @@ function SpendHeader() {
   const query = useQuery(queries.spend(windowFor(days).since))
   // A window or metric changes in place: the figures swap, and only the chart's lines move.
   const set = (next: Partial<SpendSearch>) => navigate({ search: previous => ({ ...previous, ...next }), replace: true, viewTransition: false })
-  return <PageHeader title="Spend" detail="Every model call and what it cost. Local models are priced as the cloud.">
+  return <PageHeader title="Spend" hint="Every model call and what it cost. Local models are priced as the cloud.">
     <div className="flex flex-wrap items-center gap-2 lg:flex-nowrap">
       <Segmented small label="Metric" value={metric} onChange={value => set({ metric: value })} options={[['cost', 'Cost'], ['tokens', 'Tokens']]} />
       <Segmented small label="Window" value={String(days)} onChange={value => set({ days: Number(value) as SpendSearch['days'] })} options={windowLabels} />
@@ -264,7 +264,7 @@ function SpendHeader() {
 }
 
 export function SpendSkeleton() {
-  return <div className="mx-auto w-full max-w-5xl"><SpendHeader /><FiguresSkeleton /></div>
+  return <div><SpendHeader /><FiguresSkeleton /></div>
 }
 
 function FiguresSkeleton() {

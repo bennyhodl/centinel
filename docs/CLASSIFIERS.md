@@ -352,7 +352,7 @@ The page is stamped with the Centinel version it was built for. `build.rs` refus
 bundle whose stamp differs from the crate version, and `centinel web` checks the stamp
 before it probes a port, rebuilds an index, or opens a browser. A release download
 cannot rebuild the bundle, so there the check can only report a mismatch. The page shows
-its version in the sidebar and warns when the server it reached reports another one, which
+its version in the account menu and warns when the server it reached reports another one, which
 is what a `centinel web` left running from an older build looks like.
 
 While a run scores, the page shows it live: progress by decision, the documents out to
@@ -367,8 +367,8 @@ page.
 Every long-running op on the store is a job, whichever process runs it: a scheduled
 `run` under `centinel serve`, a classifier run started from the page (its job id is the
 run's id), a `centinel run` typed in a terminal.
-The sidebar's **Working now** lists each active job with what it is doing (`Collecting
-tampa.gov`, `Embedding`), its count through the current stage, and the item in hand;
+The foot of the sidebar lists each active job with what it is doing (`Collecting
+tampa.gov`, `Embedding`) and how far through the current stage it is;
 clicking one opens its log: every page fetched, document read or document scored, on
 the clock of the process that ran it, failures in their own colour. Nothing polls for this. The page holds
 one stream open and folds its events into the cache.
@@ -400,7 +400,7 @@ writes its jobs to `jobs/` and reads every other's, so a `centinel run` typed in
 terminal appears beside the server's own, and Stop reaches it. A job whose process died
 reads as failed; a restarted server still lists what it finished before.
 
-The workspace has six views, in a sidebar grouped Archive, Classifiers, and Agent:
+The workspace's views sit in a sidebar grouped Collect, Classify and System, under Search, Graph and Rolodex:
 
 - **Search** opens on one question box with the corpus at a glance, and lists nothing
   until something is asked. It pages through the index without loading it into browser
@@ -413,7 +413,7 @@ The workspace has six views, in a sidebar grouped Archive, Classifiers, and Agen
   viewer, a CSV as a table, HTML as the page and as its source. `GET
   /workspace/original` serves those bytes, and Download saves them. Collected HTML is
   served with a sandbox policy, so a page never runs on the workspace's origin.
-- **Classify** opens with **Run classifiers**: a source (all, or one), the checked
+- **Classifiers** opens with **Run classifiers**: a source (all, or one), the checked
   questions, the server's count and price of what would be sent, and one button —
   *Classify N documents* — that scores every indexed document in that scope, excluded ones
   too, with no cap. A document's own page has a **Classify** button for that document, and
@@ -461,7 +461,7 @@ The workspace has six views, in a sidebar grouped Archive, Classifiers, and Agen
   durable progress but no completion record is shown as interrupted after a server
   restart. A run from before exclusions were live reads as completed.
 - **Review** puts one document beside every answer Jev gave it, for a person's verdict.
-- **Connect** shows how to add Centinel's MCP server to an agent over HTTP, and lists
+- **Agents** opens on **Connect**, which shows how to add Centinel's MCP server to an agent over HTTP, and lists
   the tools the registry offers it. The address is `CENTINEL_PUBLIC_URL` when the server
   sits behind another address, and the page's own host otherwise. **Skills** shows `npx skills add bennyhodl/centinel` and what
   each skill in `contrib/skills/` does.
