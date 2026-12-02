@@ -102,6 +102,46 @@ impl Chunk {
     }
 }
 
+/// One of sixteen ranges of the chunk-hash space, by a hash's first hex digit.
+///
+/// `embed` works a corpus a slice at a time, so what it holds is a sixteenth of the
+/// placements rather than all of them — on the field VM, eight million placements held
+/// whole were what the kernel killed the server for. A slice is self-contained because a
+/// chunk's hash decides it: every row for one chunk, in any document of any source, lies
+/// in the same slice, so a placement's stored row, the row a copy is taken from and the
+/// row that has gone stale are all found without looking past it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct HashSlice(u8);
+
+impl HashSlice {
+    pub const COUNT: u8 = 16;
+
+    pub fn all() -> impl Iterator<Item = Self> {
+        (0..Self::COUNT).map(Self)
+    }
+
+    /// `column` lies in this slice, as a predicate SQLite and Lance both read. The first
+    /// slice has no lower bound and the last no upper one, so every string — a hash or
+    /// not — lies in exactly one slice.
+    pub fn predicate(self, column: &str) -> String {
+        let digit = |d: u8| char::from_digit(u32::from(d), 16).expect("a hex digit");
+        let lower = (self.0 > 0).then(|| format!("{column} >= '{}'", digit(self.0)));
+        let upper =
+            (self.0 + 1 < Self::COUNT).then(|| format!("{column} < '{}'", digit(self.0 + 1)));
+        lower
+            .into_iter()
+            .chain(upper)
+            .collect::<Vec<_>>()
+            .join(" AND ")
+    }
+}
+
+impl std::fmt::Display for HashSlice {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}/{}", self.0 + 1, Self::COUNT)
+    }
+}
+
 /// A markdown block: a heading, or a run of body text under one.
 #[derive(Debug)]
 struct Block {
@@ -460,6 +500,53 @@ mod tests {
 
     fn cfg() -> ChunkConfig {
         ChunkConfig::default()
+    }
+
+    /// The slices cover the whole hash space with no overlap, as SQLite reads them: a
+    /// hash on either side of every boundary, and strings that are not hashes at all —
+    /// which the vector table can hold, and `embed` prunes from whichever slice has them.
+    #[test]
+    fn every_string_lies_in_exactly_one_slice() {
+        let db = rusqlite::Connection::open_in_memory().unwrap();
+        db.execute_batch("CREATE TABLE t (h TEXT NOT NULL)")
+            .unwrap();
+        let mut values: Vec<String> = (0..16u32)
+            .flat_map(|d| {
+                let c = char::from_digit(d, 16).unwrap();
+                [
+                    format!("{c}{}", "0".repeat(63)),
+                    format!("{c}{}", "f".repeat(63)),
+                ]
+            })
+            .collect();
+        values.extend(["".into(), "!".into(), ":".into(), "G".into(), "zz".into()]);
+        for value in &values {
+            db.execute("INSERT INTO t (h) VALUES (?1)", [value])
+                .unwrap();
+        }
+        let mut seen = 0;
+        for slice in HashSlice::all() {
+            let n: i64 = db
+                .query_row(
+                    &format!("SELECT COUNT(*) FROM t WHERE {}", slice.predicate("h")),
+                    [],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            seen += n;
+        }
+        assert_eq!(seen, values.len() as i64);
+        let first: String = db
+            .query_row(
+                &format!(
+                    "SELECT h FROM t WHERE {} ORDER BY h LIMIT 1",
+                    HashSlice(3).predicate("h")
+                ),
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert!(first.starts_with('3'), "{first}");
     }
 
     #[test]

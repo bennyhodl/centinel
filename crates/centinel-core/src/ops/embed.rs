@@ -63,6 +63,18 @@
 //! Only one `embed` runs on a store at a time (`workspace/embed.lock`), so two runs never
 //! work out the same missing rows and append them twice.
 //!
+//! ## A slice at a time
+//!
+//! The set difference is worked out, and the work it finds done, one sixteenth of the
+//! chunk-hash space at a time ([`HashSlice`]): the index's placements in the slice, the
+//! table's keys in the slice, the copies, the prune, the requests, then the next. A
+//! chunk's hash decides its slice, so every row that could be its copy or its stale twin
+//! is in the same one, and nothing about a slice needs another. What a run holds is a
+//! slice's worth: held whole, eight million placements cost more than the 3 GB field VM
+//! had, and the kernel killed the server it ran in, three times in a night, before a
+//! single request went out. Shortest-first holds within a slice; each slice is an
+//! even draw from the corpus, so each has the corpus's spread of lengths.
+//!
 //! ## The pipeline
 //!
 //! A reader thread keeps windows of chunk text coming off SQLite, `concurrency` requests
@@ -90,9 +102,10 @@ use anyhow::Context as _;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+use crate::chunk::HashSlice;
 use crate::config::{InferenceConfig, VectorsConfig};
 use crate::embed::Embedder;
-use crate::index::Index;
+use crate::index::{Index, Placements};
 use crate::inference::{Capability, is_fatal};
 use crate::prelude::*;
 use crate::vectors::{Indexing, Row, Space, VectorLock, VectorTable, parse_key};
@@ -235,8 +248,8 @@ pub struct EmbedReport {
     pub skipped: Vec<Skipped>,
 }
 
-/// A chunk's hash as 32 bytes and its document as a position in the index's document
-/// list: a placement, small enough that a million and a half of them sit in memory.
+/// A chunk's hash as 32 bytes and its document as a position in the slice's document
+/// list: a placement, small enough that a slice's worth sit in memory twice over.
 type Pair = ([u8; 32], u32);
 
 fn hash_bytes(hex: &str) -> anyhow::Result<[u8; 32]> {
@@ -304,25 +317,8 @@ pub(crate) async fn embed_with(
         )
     };
 
-    // Shortest first, so a request carries texts of one size and the long tail arrives
-    // together at the end of the run. Said before it runs, not after: on a large corpus it
-    // is the first thing a caller waits on.
-    progress.say("reading the index");
-    let index = Index::open(ctx.store.require_index()?)?;
-    let mut placements = index.placements_by_length()?;
-    if let Some(source) = &args.source {
-        placements
-            .pairs
-            .retain(|(_, document)| placements.documents[*document as usize].source == *source);
-    }
-
-    // Chunks for `--adopt` to compare, drawn from the index — the side that knows which
-    // chunks are current — and read now, while the index is to hand: `adopt` awaits, and a
-    // SQLite connection is not `Sync`.
-    let candidates = match args.adopt {
-        true => adoption_candidates(&index, &placements.pairs)?,
-        false => Vec::new(),
-    };
+    let index_path = ctx.store.require_index()?;
+    let index = Index::open(&index_path)?;
 
     // The table says what space it is in. `--adopt` is the one way to change its mind;
     // otherwise another space is refused before anything is sent or written.
@@ -331,6 +327,10 @@ pub(crate) async fn embed_with(
         true => {
             let mut existing = VectorTable::open_existing(&ctx.store.vectors_db()).await?;
             if args.adopt {
+                // Drawn from the index — the side that knows which chunks are current —
+                // and read before `adopt` awaits: a SQLite connection is not `Sync`.
+                progress.say("drawing a sample from the index");
+                let candidates = adoption_candidates(&index)?;
                 let measured = adopt(
                     ctx,
                     &mut existing,
@@ -361,10 +361,233 @@ pub(crate) async fn embed_with(
             None
         }
     };
+    let mut table = match args.dry_run {
+        true => table,
+        false => table.map(|table| table.configured(vectors)),
+    };
 
-    // The work list is a set difference over placements. The table's keys are streamed
-    // past the index's pairs rather than collected: what is in both is done, what is only
-    // in the table is stale, and what is only in the index is the work.
+    // Zero placements is what an index looks like before `centinel index` has run, not a
+    // statement that every row is stale, and rows are what cost hours or money to replace.
+    let prunable = index.has_placements(args.source.as_deref())?;
+
+    let mut report = EmbedReport {
+        model: endpoint.model.clone(),
+        server: endpoint.base_url.clone(),
+        dims: table.as_ref().map(VectorTable::dims),
+        vectors: ctx.store.vectors_path(),
+        indexed: 0,
+        already_embedded: 0,
+        filled: 0,
+        embedded: 0,
+        remaining: 0,
+        stale: 0,
+        pruned: 0,
+        versions_removed: 0,
+        vector_index: None,
+        elapsed_secs: 0.0,
+        chunks_per_sec: 0.0,
+        batch: None,
+        adoption,
+        skipped: Vec::new(),
+    };
+
+    // What the workspace changed since the last drain lands first, so no row written
+    // below is older than a change the workspace already made.
+    if !args.dry_run {
+        crate::workspace::sync_vectors(&ctx.store).await?;
+    }
+
+    let started = Instant::now();
+    let mut embedding_secs = 0.0;
+    let mut allowance = args.limit;
+    for slice in HashSlice::all() {
+        cancel.check()?;
+        // Said before it runs, not after: a slice's sort is the first thing a caller
+        // waits on.
+        progress.say(format!("slice {slice}: reading the index"));
+        let placements = index.placements_by_length(slice, args.source.as_deref())?;
+        let plan = plan_slice(
+            &placements,
+            table.as_ref(),
+            slice,
+            args.source.as_deref(),
+            progress,
+        )
+        .await?;
+        report.indexed += placements.pairs.len();
+        report.already_embedded += plan.already_embedded;
+        report.stale += plan.stale.len();
+        if args.dry_run {
+            report.remaining += plan.outstanding;
+            continue;
+        }
+
+        // No table and nothing to embed: nothing to reconcile, and creating an empty table
+        // to say so would leave the store looking embedded.
+        let table = match table.clone() {
+            Some(table) => table,
+            None if plan.order.is_empty() => continue,
+            None => {
+                // A new table needs a width before its first row, and only the server knows it.
+                progress.say(format!("asking {endpoint} for its width"));
+                let dims = embedder()?.probe_dims().await?;
+                let created = VectorTable::open(&ctx.store.vectors_db(), &wanted, dims)
+                    .await?
+                    .configured(vectors);
+                report.dims = Some(dims);
+                table = Some(created.clone());
+                created
+            }
+        };
+        let mut writer = Writer::new(
+            table.clone(),
+            ctx.store.clone(),
+            Arc::new(placements.documents),
+            plan.pending,
+        )?;
+
+        // Copies first: a chunk the table already holds under another document. No model
+        // is asked anything for them.
+        let copyable: Vec<String> = plan
+            .order
+            .iter()
+            .filter(|hash| hash_bytes(hash).is_ok_and(|bytes| plan.known.contains(&bytes)))
+            .cloned()
+            .collect();
+        drop(plan.known);
+        if !copyable.is_empty() {
+            let step = format!("slice {slice}: copying vectors held under other documents");
+            progress.step(step.clone(), 0, copyable.len() as u64);
+            let copied = async {
+                for (i, window) in copyable.chunks(COPY_WINDOW).enumerate() {
+                    cancel.check()?;
+                    let vectors = table.vectors_of(window).await?;
+                    writer.write(vectors.into_iter().collect()).await?;
+                    progress.step(
+                        step.clone(),
+                        ((i + 1) * COPY_WINDOW).min(copyable.len()) as u64,
+                        copyable.len() as u64,
+                    );
+                }
+                anyhow::Ok(())
+            }
+            .await;
+            // Committed however the copies ended, and before the prune below: a held copy
+            // whose source row is pruned before it lands would cost a request to replace.
+            let flushed = writer.flush().await;
+            copied?;
+            flushed?;
+        }
+        report.filled += writer.rows;
+
+        // Pruned after the copies, which may have read a vector off a row about to go.
+        if prunable && !plan.stale.is_empty() {
+            cancel.check()?;
+            let n = plan.stale.len();
+            progress.say(format!(
+                "slice {slice}: pruning {n} rows the index no longer has"
+            ));
+            let lock = VectorLock::take(&ctx.store).await?;
+            table.remove(&lock, &plan.stale).await?;
+            report.pruned += n;
+        }
+        drop(plan.stale);
+
+        // The rest through the model, shortest first, as many as `--limit` has left.
+        let mut todo: Vec<String> = plan
+            .order
+            .into_iter()
+            .filter(|hash| writer.wants(hash))
+            .collect();
+        if let Some(left) = &mut allowance {
+            todo.truncate(*left);
+            *left -= todo.len();
+        }
+        if todo.is_empty() {
+            report.remaining += writer.remaining_rows();
+            continue;
+        }
+
+        let batch = args.batch.unwrap_or(inference.embed.batch);
+        if report.batch.is_none() {
+            // Said before the first byte moves: where chunk text is going, and how.
+            progress.say(format!(
+                "{endpoint} — {batch} chunks per request, {} in flight",
+                inference.embed.concurrency
+            ));
+        }
+        report.batch = Some(batch);
+        progress.say(format!("slice {slice}: {} chunks to the model", todo.len()));
+        let chunks_before = writer.chunks;
+        let sending = Instant::now();
+        let (writer, skipped) = run(
+            embedder()?.with_dims(table.dims()),
+            // The reader thread takes a connection of its own: one does not cross threads.
+            Index::open(&index_path)?,
+            writer,
+            todo,
+            Pipeline {
+                batch,
+                in_flight: inference.embed.concurrency,
+            },
+            progress,
+            cancel,
+        )
+        .await?;
+        embedding_secs += sending.elapsed().as_secs_f64();
+        report.embedded += writer.chunks - chunks_before;
+        report.remaining += writer.remaining_rows();
+        report.skipped.extend(skipped);
+    }
+
+    // A plan writes nothing, and no table means nothing was.
+    let Some(table) = table.filter(|_| !args.dry_run) else {
+        return Ok(report);
+    };
+    cancel.check()?;
+    progress.say("maintaining the vector table");
+    let (done, vector_index) = maintain(&ctx.store, &table).await?;
+    crate::workspace::sync_vectors(&ctx.store).await?;
+    Ok(EmbedReport {
+        versions_removed: done.versions_removed,
+        vector_index,
+        elapsed_secs: started.elapsed().as_secs_f64(),
+        chunks_per_sec: report.embedded as f64 / embedding_secs.max(f64::EPSILON),
+        ..report
+    })
+}
+
+/// One slice's work, worked out against the table: what is stored, what is stale, and
+/// what is owed a row.
+struct Plan {
+    already_embedded: usize,
+    /// Placements without a row.
+    outstanding: usize,
+    /// Keys of rows for placements the index no longer has.
+    stale: Vec<String>,
+    /// The chunks owed a row, each once, in work-list order.
+    order: Vec<String>,
+    /// The documents owed a row for each chunk in `order`.
+    pending: HashMap<[u8; 32], Vec<u32>>,
+    /// Every chunk in the slice the table holds a vector for, under any document — the
+    /// index's or one it no longer has. A recrawl that re-derives a page keeps most of its
+    /// chunks, and the old derivation's rows are where their vectors are copied from
+    /// before those rows are pruned.
+    known: HashSet<[u8; 32]>,
+}
+
+/// The work list for one slice: a set difference over its placements. The table's keys
+/// in the slice are streamed past the index's pairs rather than collected: what is in
+/// both is done, what is only in the table is stale, and what is only in the index is the
+/// work. With `source`, rows of other sources can supply copies, but never enter the work
+/// list or the pruning list.
+async fn plan_slice(
+    placements: &Placements,
+    table: Option<&VectorTable>,
+    slice: HashSlice,
+    source: Option<&str>,
+    progress: &Progress,
+) -> anyhow::Result<Plan> {
     let mut all: HashSet<Pair> = HashSet::with_capacity(placements.pairs.len());
     for (hash, document) in &placements.pairs {
         all.insert((hash_bytes(hash)?, *document));
@@ -376,26 +599,19 @@ pub(crate) async fn embed_with(
         .enumerate()
         .map(|(i, document)| (document, i as u32))
         .collect();
-    // Rows the index no longer has, by key, and every chunk the table holds a vector for
-    // under any document — the index's or one it no longer has. A recrawl that re-derives
-    // a page keeps most of its chunks, and the old derivation's rows are where their
-    // vectors are copied from before those rows are pruned.
     let mut stale: Vec<String> = Vec::new();
     let mut known: HashSet<[u8; 32]> = HashSet::new();
-    if let Some(table) = &table {
-        progress.say("checking stored vectors");
+    if let Some(table) = table {
+        progress.say(format!("slice {slice}: checking stored vectors"));
         table
-            .keys(|key| {
+            .keys_in(slice, |key| {
                 let Some((hash, document)) = parse_key(key) else {
-                    if args.source.is_none() {
+                    if source.is_none() {
                         stale.push(key.to_owned());
                     }
                     return;
                 };
-                let in_scope = args
-                    .source
-                    .as_ref()
-                    .is_none_or(|source| document.source == *source);
+                let in_scope = source.is_none_or(|source| document.source == source);
                 let Ok(hash) = hash_bytes(hash) else {
                     if in_scope {
                         stale.push(key.to_owned());
@@ -403,8 +619,6 @@ pub(crate) async fn embed_with(
                     return;
                 };
                 known.insert(hash);
-                // Vectors from other sources can supply copies, but their rows never
-                // enter this source's work list or pruning list.
                 if !in_scope {
                     return;
                 }
@@ -418,9 +632,6 @@ pub(crate) async fn embed_with(
             .await
             .with_context(|| verify_hint("reading the stored keys"))?;
     }
-    // Zero placements is what an index looks like before `centinel index` has run, not a
-    // statement that every row is stale, and rows are what cost hours or money to replace.
-    let prunable = !placements.pairs.is_empty();
     let already_embedded = all.len() - todo.len();
     let outstanding = todo.len();
     drop(all);
@@ -440,181 +651,39 @@ pub(crate) async fn embed_with(
         }
         documents.push(*document);
     }
-    drop(todo);
-
-    let base = EmbedReport {
-        model: endpoint.model.clone(),
-        server: endpoint.base_url.clone(),
-        dims: table.as_ref().map(VectorTable::dims),
-        vectors: ctx.store.vectors_path(),
-        indexed: placements.pairs.len(),
+    Ok(Plan {
         already_embedded,
-        filled: 0,
-        embedded: 0,
-        remaining: outstanding,
-        stale: stale.len(),
-        pruned: 0,
-        versions_removed: 0,
-        vector_index: None,
-        elapsed_secs: 0.0,
-        chunks_per_sec: 0.0,
-        batch: None,
-        adoption,
-        skipped: Vec::new(),
-    };
-
-    if args.dry_run {
-        return Ok(base);
-    }
-    // No table and nothing to embed: nothing to reconcile and nothing to maintain, and
-    // creating an empty table to say so would leave the store looking embedded.
-    let table = match table {
-        Some(table) => table,
-        None if order.is_empty() => return Ok(base),
-        None => {
-            // A new table needs a width before its first row, and only the server knows it.
-            progress.say(format!("asking {endpoint} for its width"));
-            let dims = embedder()?.probe_dims().await?;
-            VectorTable::open(&ctx.store.vectors_db(), &wanted, dims).await?
-        }
-    };
-    let table = table.configured(vectors);
-    let dims = table.dims();
-    let base = EmbedReport {
-        dims: Some(dims),
-        ..base
-    };
-
-    // What the workspace changed since the last drain lands first, so no row written
-    // below is older than a change the workspace already made.
-    crate::workspace::sync_vectors(&ctx.store).await?;
-
-    let started = Instant::now();
-    let mut writer = Writer::new(
-        table.clone(),
-        ctx.store.clone(),
-        Arc::new(placements.documents),
+        outstanding,
+        stale,
+        order,
         pending,
-    )?;
+        known,
+    })
+}
 
-    // Copies first: a chunk the table already holds under another document. No model is
-    // asked anything for them.
-    let copyable: Vec<String> = order
-        .iter()
-        .filter(|hash| hash_bytes(hash).is_ok_and(|bytes| known.contains(&bytes)))
-        .cloned()
-        .collect();
-    drop(known);
-    if !copyable.is_empty() {
-        progress.step(
-            "copying vectors held under other documents",
-            0,
-            copyable.len() as u64,
+/// Up to [`ADOPT_CANDIDATES`] distinct chunks, evenly spaced through each slice's work
+/// order — which runs shortest first, so the sample spans every length — with their text.
+fn adoption_candidates(index: &Index) -> anyhow::Result<Vec<(String, String)>> {
+    let per_slice = ADOPT_CANDIDATES.div_ceil(usize::from(HashSlice::COUNT));
+    let mut hashes: Vec<String> = Vec::new();
+    for slice in HashSlice::all() {
+        let mut pairs = index.placements_by_length(slice, None)?.pairs;
+        // A chunk's placements are adjacent: one each.
+        pairs.dedup_by(|a, b| a.0 == b.0);
+        let step = (pairs.len() / per_slice).max(1);
+        hashes.extend(
+            pairs
+                .into_iter()
+                .step_by(step)
+                .map(|(hash, _)| hash)
+                .take(per_slice),
         );
-        let copied = async {
-            for (i, window) in copyable.chunks(COPY_WINDOW).enumerate() {
-                cancel.check()?;
-                let vectors = table.vectors_of(window).await?;
-                writer.write(vectors.into_iter().collect()).await?;
-                progress.step(
-                    "copying vectors held under other documents",
-                    ((i + 1) * COPY_WINDOW).min(copyable.len()) as u64,
-                    copyable.len() as u64,
-                );
-            }
-            anyhow::Ok(())
-        }
-        .await;
-        // Committed however the copies ended, and before the prune below: a held copy
-        // whose source row is pruned before it lands would cost a request to replace.
-        let flushed = writer.flush().await;
-        copied?;
-        flushed?;
     }
-    let filled = writer.rows;
-
-    // Pruned after the copies, which may have read a vector off a row about to go.
-    let pruned = match stale.len() {
-        n if n > 0 && prunable => {
-            cancel.check()?;
-            progress.say(format!("pruning {n} rows the index no longer has"));
-            let lock = VectorLock::take(&ctx.store).await?;
-            table.remove(&lock, &stale).await?;
-            n
-        }
-        _ => 0,
-    };
-    drop(stale);
-
-    // The rest through the model, shortest first, as many as `--limit` allows.
-    let mut todo: Vec<String> = order
+    let mut texts = index.texts_of(&hashes)?;
+    Ok(hashes
         .into_iter()
-        .filter(|hash| writer.wants(hash))
-        .collect();
-    if let Some(limit) = args.limit {
-        todo.truncate(limit);
-    }
-    let finish =
-        |writer: &Writer,
-         embedded: usize,
-         skipped: Vec<Skipped>,
-         batch: Option<usize>,
-         (done, vector_index): (crate::vectors::Maintenance, Option<String>)| {
-            let elapsed = started.elapsed().as_secs_f64();
-            EmbedReport {
-                filled,
-                embedded,
-                remaining: writer.remaining_rows(),
-                pruned,
-                versions_removed: done.versions_removed,
-                vector_index,
-                elapsed_secs: elapsed,
-                chunks_per_sec: embedded as f64 / elapsed.max(f64::EPSILON),
-                batch,
-                skipped,
-                ..base
-            }
-        };
-    if todo.is_empty() {
-        cancel.check()?;
-        progress.say("maintaining the vector table");
-        let done = maintain(&ctx.store, &table).await?;
-        crate::workspace::sync_vectors(&ctx.store).await?;
-        return Ok(finish(&writer, 0, Vec::new(), None, done));
-    }
-
-    let batch = args.batch.unwrap_or(inference.embed.batch);
-    // Said before the first byte moves: where chunk text is going, and how.
-    progress.say(format!(
-        "{endpoint} — {batch} chunks per request, {} in flight",
-        inference.embed.concurrency
-    ));
-    let chunks_before = writer.chunks;
-    let (writer, skipped) = run(
-        embedder()?.with_dims(dims),
-        index,
-        writer,
-        todo,
-        Pipeline {
-            batch,
-            in_flight: inference.embed.concurrency,
-        },
-        progress,
-        cancel,
-    )
-    .await?;
-
-    cancel.check()?;
-    progress.say("maintaining the vector table");
-    let done = maintain(&ctx.store, &table).await?;
-    crate::workspace::sync_vectors(&ctx.store).await?;
-    Ok(finish(
-        &writer,
-        writer.chunks - chunks_before,
-        skipped,
-        Some(batch),
-        done,
-    ))
+        .filter_map(|hash| texts.remove(&hash).map(|text| (hash, text)))
+        .collect())
 }
 
 /// Measures whether `embedder` reproduces the stored vectors, and when every sampled pair
@@ -623,28 +692,6 @@ pub(crate) async fn embed_with(
 ///
 /// Refused with the figures and with what to run instead, because a refusal here is the
 /// moment somebody decides between starting the right server and re-embedding for hours.
-/// Up to [`ADOPT_CANDIDATES`] distinct chunks, evenly spaced through the index's work order
-/// — which runs shortest first, so the sample spans every length — with their text.
-fn adoption_candidates(
-    index: &Index,
-    pairs: &[(String, u32)],
-) -> anyhow::Result<Vec<(String, String)>> {
-    let step = (pairs.len() / ADOPT_CANDIDATES).max(1);
-    let mut seen = HashSet::new();
-    let hashes: Vec<String> = pairs
-        .iter()
-        .step_by(step)
-        .map(|(hash, _)| hash.clone())
-        .filter(|hash| seen.insert(hash.clone()))
-        .take(ADOPT_CANDIDATES)
-        .collect();
-    let mut texts = index.texts_of(&hashes)?;
-    Ok(hashes
-        .into_iter()
-        .filter_map(|hash| texts.remove(&hash).map(|text| (hash, text)))
-        .collect())
-}
-
 async fn adopt(
     ctx: &Ctx,
     table: &mut VectorTable,

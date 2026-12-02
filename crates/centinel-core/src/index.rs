@@ -29,7 +29,7 @@ use std::time::Instant;
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 
-use crate::chunk::Chunk;
+use crate::chunk::{Chunk, HashSlice};
 use crate::store::Store;
 use crate::workspace::DocumentId;
 use crate::workspace::classifications::Classifications;
@@ -118,8 +118,8 @@ fn admits(filter: &Filter<'_>, values: &mut Vec<rusqlite::types::Value>) -> Stri
     sql
 }
 
-/// Every placement in the index as `embed` walks them: the documents once, and each
-/// `(chunk_hash, document)` pair as an index into them. See
+/// One slice of the index's placements as `embed` walks them: the documents once, and
+/// each `(chunk_hash, document)` pair as an index into them. See
 /// [`Index::placements_by_length`].
 #[derive(Clone, Debug, Default)]
 pub struct Placements {
@@ -151,10 +151,9 @@ CREATE TABLE IF NOT EXISTS chunk (
     chars       INTEGER NOT NULL
 );
 
--- Covers `placements_by_length`'s `ORDER BY chars, id` — chunk_hash trails so the
--- scan never touches the table's `text` column. Without it that query is a full
--- table scan into a temp b-tree sort, and `embed` pays that on every run, not just
--- the first.
+-- Covered `placements_by_length`'s `ORDER BY chars, id` when it read the whole corpus.
+-- It reads a slice of the hash space now, by the placement key, and sorts the slice;
+-- the index stays because dropping it rewrites a store's index file.
 CREATE INDEX IF NOT EXISTS chunk_by_chars ON chunk(chars, id, chunk_hash);
 -- Covers FTS5 rowid -> chunk_hash joins without reading `chunk.text` pages.
 CREATE INDEX IF NOT EXISTS chunk_id_hash ON chunk(id, chunk_hash);
@@ -898,8 +897,8 @@ impl Index {
         Ok(rows.collect::<Result<Vec<_>, _>>()?)
     }
 
-    /// Every chunk placed in every document, shortest text first, each document named
-    /// once and the placements pointing at it.
+    /// Every chunk in `slice` placed in a document — of `source`, or of any — shortest
+    /// text first, each document named once and the placements pointing at it.
     ///
     /// The order `embed` wants its work list in. A batch decodes as physical passes of
     /// whole sequences, so texts of one length pack them evenly — and the oversized
@@ -909,41 +908,69 @@ impl Index {
     /// The order is free to vary: resumability is a set difference against the vector
     /// table, not a cursor into this list.
     ///
-    /// Documents are interned because a corpus has fifty placements per document, and
-    /// a million and a half of them each carrying three strings is memory the machine
-    /// doing the embedding wants for the model.
-    pub fn placements_by_length(&self) -> anyhow::Result<Placements> {
-        let mut stmt = self.conn.prepare(
-            "SELECT DISTINCT p.chunk_hash, p.source, p.resource, p.derived_sha
+    /// A slice and not the corpus, because the sort is held in memory (`temp_store =
+    /// MEMORY`) and so is what comes back. No `DISTINCT` for the same reason: it is a
+    /// second sort of every row. A chunk placed at two ordinals of one document comes
+    /// back as two adjacent rows, and the second is dropped here.
+    ///
+    /// Documents are interned because a corpus has thirty placements per document, and
+    /// each carrying three strings is memory the machine doing the embedding wants.
+    pub fn placements_by_length(
+        &self,
+        slice: HashSlice,
+        source: Option<&str>,
+    ) -> anyhow::Result<Placements> {
+        let mut stmt = self.conn.prepare(&format!(
+            "SELECT p.chunk_hash, p.source, p.resource, p.derived_sha
              FROM placement p JOIN chunk c ON c.chunk_hash = p.chunk_hash
+             WHERE {}{}
              ORDER BY c.chars, c.id, p.source, p.resource, p.derived_sha",
-        )?;
-        let rows = stmt.query_map([], |r| {
-            Ok((
-                r.get::<_, String>(0)?,
-                r.get::<_, String>(1)?,
-                r.get::<_, String>(2)?,
-                r.get::<_, String>(3)?,
-            ))
-        })?;
+            slice.predicate("p.chunk_hash"),
+            match source {
+                Some(_) => " AND p.source = ?1",
+                None => "",
+            },
+        ))?;
+        let mut rows = stmt.query(rusqlite::params_from_iter(source))?;
         let mut out = Placements::default();
-        let mut seen: HashMap<(String, String, String), u32> = HashMap::new();
-        for row in rows {
-            let (chunk_hash, source, resource, derived_sha) = row?;
-            let next = out.documents.len() as u32;
-            let document = *seen
-                .entry((source.clone(), resource.clone(), derived_sha.clone()))
-                .or_insert_with(|| {
-                    out.documents.push(DocumentId {
-                        source,
-                        resource,
-                        derived_sha,
-                    });
-                    next
-                });
+        let mut interned: HashMap<DocumentId, u32> = HashMap::new();
+        while let Some(row) = rows.next()? {
+            let chunk_hash: String = row.get(0)?;
+            let id = DocumentId {
+                source: row.get(1)?,
+                resource: row.get(2)?,
+                derived_sha: row.get(3)?,
+            };
+            let document = match interned.get(&id) {
+                Some(&document) => document,
+                None => {
+                    let document = out.documents.len() as u32;
+                    out.documents.push(id.clone());
+                    interned.insert(id, document);
+                    document
+                }
+            };
+            if out
+                .pairs
+                .last()
+                .is_some_and(|(hash, last)| *last == document && *hash == chunk_hash)
+            {
+                continue;
+            }
             out.pairs.push((chunk_hash, document));
         }
         Ok(out)
+    }
+
+    /// Whether anything is placed — in `source`, or in any source.
+    pub fn has_placements(&self, source: Option<&str>) -> anyhow::Result<bool> {
+        let sql = match source {
+            Some(_) => "SELECT EXISTS (SELECT 1 FROM placement WHERE source = ?1)",
+            None => "SELECT EXISTS (SELECT 1 FROM placement)",
+        };
+        Ok(self
+            .conn
+            .query_row(sql, rusqlite::params_from_iter(source), |r| r.get(0))?)
     }
 
     /// The distinct chunks placed in one document — the rows the vector table holds for
@@ -1408,55 +1435,92 @@ mod tests {
         assert!(idx.sources_naming(&[" ".into()], &[]).unwrap().is_empty());
     }
 
-    /// The work-list order `embed` batches by: texts of one length ride together, the
-    /// long tail comes last, and a chunk's placements sit together.
+    /// The work-list order `embed` batches by, a slice of the hash space at a time: texts
+    /// of one length ride together, the long tail comes last, a chunk's placements sit
+    /// together, a chunk at two ordinals of one document is one placement, and the
+    /// slices between them hold every other placement exactly once.
     #[test]
     fn placements_by_length_run_shortest_first_with_a_chunks_documents_together() {
-        let long = "A much longer passage. ".repeat(20);
-        let mut idx = indexed(&[
-            ("https://example.gov/long", long.as_str()),
-            ("https://example.gov/short", "Tiny."),
-            (
-                "https://example.gov/mid",
-                "A middling passage about drainage.",
-            ),
-        ]);
-        // The short passage under a second address: one chunk, two placements.
-        for c in chunk_markdown("Tiny.", &ChunkConfig::default()) {
-            idx.insert(
-                &c,
-                &placement("tampa", "https://example.gov/short-too", &"9".repeat(64)),
-            )
-            .unwrap();
+        // More passages than slices, so some slice holds several and its order is tested.
+        let docs: Vec<(String, String)> = (0..40)
+            .map(|i| {
+                (
+                    format!("https://example.gov/{i}"),
+                    format!("Passage {i}. {}", "word ".repeat((i * 7) % 40)),
+                )
+            })
+            .collect();
+        let refs: Vec<(&str, &str)> = docs.iter().map(|(u, m)| (u.as_str(), m.as_str())).collect();
+        let mut idx = indexed(&refs);
+        // One short passage under two addresses, and twice in the second: one chunk,
+        // three rows, two placements.
+        let tiny = chunk_markdown("Tiny.", &ChunkConfig::default()).remove(0);
+        let derived = "9".repeat(64);
+        for resource in ["https://example.gov/short", "https://example.gov/short-too"] {
+            idx.insert(&tiny, &placement("tampa", resource, &derived))
+                .unwrap();
         }
-
-        let placements = idx.placements_by_length().unwrap();
-        let hashes: Vec<String> = placements.pairs.iter().map(|(h, _)| h.clone()).collect();
-        // `chunk_texts` takes each chunk once, as `embed` asks; a chunk's placements are
-        // adjacent, so dropping the repeats keeps the order being checked.
-        let mut chunks = hashes.clone();
-        chunks.dedup();
-        let texts = idx.chunk_texts(&chunks).unwrap();
-        let lengths: Vec<usize> = texts.iter().map(String::len).collect();
-        let mut sorted = lengths.clone();
-        sorted.sort_unstable();
-        assert_eq!(lengths, sorted, "not shortest-first: {lengths:?}");
-        assert_eq!(placements.documents.len(), 4);
+        // The ordinal a row is stored at is the chunk's, not the placement's.
+        idx.insert(
+            &Chunk {
+                ordinal: 1,
+                ..tiny.clone()
+            },
+            &placement("tampa", "https://example.gov/short-too", &derived),
+        )
+        .unwrap();
         assert_eq!(
-            placements.pairs.len(),
             idx.stats().unwrap().placements,
-            "an order must never drop a placement"
+            43,
+            "three rows for the short passage"
         );
+
+        let mut placed = 0;
+        let mut ordered = 0;
+        for slice in HashSlice::all() {
+            let placements = idx.placements_by_length(slice, None).unwrap();
+            placed += placements.pairs.len();
+            let hashes: Vec<String> = placements.pairs.iter().map(|(h, _)| h.clone()).collect();
+            // `chunk_texts` takes each chunk once, as `embed` asks; a chunk's placements
+            // are adjacent, so dropping the repeats keeps the order being checked.
+            let mut chunks = hashes.clone();
+            chunks.dedup();
+            let lengths: Vec<usize> = idx
+                .chunk_texts(&chunks)
+                .unwrap()
+                .iter()
+                .map(String::len)
+                .collect();
+            assert!(
+                lengths.is_sorted(),
+                "slice {slice} is not shortest-first: {lengths:?}"
+            );
+            ordered += usize::from(chunks.len() > 1);
+
+            let Some(at) = hashes.iter().position(|h| *h == tiny.chunk_hash) else {
+                continue;
+            };
+            assert_eq!(
+                hashes[at..]
+                    .iter()
+                    .take_while(|h| **h == tiny.chunk_hash)
+                    .count(),
+                2,
+                "the shared chunk's placements are adjacent, one per document"
+            );
+            assert_ne!(placements.pairs[at].1, placements.pairs[at + 1].1);
+            let short = &placements.documents[placements.pairs[at].1 as usize];
+            assert_eq!(
+                idx.chunk_hashes_of(short).unwrap(),
+                std::slice::from_ref(&tiny.chunk_hash),
+                "one chunk in the short document"
+            );
+        }
+        assert!(ordered > 0, "no slice held two chunks to order");
         assert_eq!(
-            hashes[0], hashes[1],
-            "the shared short chunk's two placements are adjacent"
-        );
-        assert_ne!(placements.pairs[0].1, placements.pairs[1].1);
-        let short = &placements.documents[placements.pairs[0].1 as usize];
-        assert_eq!(
-            idx.chunk_hashes_of(short).unwrap(),
-            [hashes[0].clone()],
-            "one chunk in the short document"
+            placed,
+            idx.stats().unwrap().placements - 1,
+            "every placement once, the repeated ordinal folded into its first"
         );
     }
 
