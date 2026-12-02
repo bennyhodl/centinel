@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 
 import type { JobEvent, JobItem, JobState } from './api'
-import { activeJobs, activeParts, foldJob, jobTitle, partStage } from './job-state'
+import { activeJobs, activeParts, foldJob, jobProgress, jobTitle, partStage } from './job-state'
 
 let seq = 0
 const at = 1_760_000_000_000
@@ -30,15 +30,21 @@ describe('foldJob', () => {
     expect(job.log.map(line => line.part)).toEqual([undefined, 'tampa', 'orlando', 'tampa', 'orlando'])
     expect(jobTitle(job)).toBe('Collecting 2 sources')
     expect(job.parts!.map(partStage)).toEqual(['Collecting', 'Discovering'])
+    // With no count of its own, the run is as far along as its sources are: a tenth of one of two.
+    expect(jobProgress(job)).toEqual({ done: 0.1, total: 2 })
 
     // A source says when its stages are over. One left walking is the one the job names.
     const [later] = fold([event('run-2', { part: 'tampa', type: 'step', step: 'tampa · done' })], [job])
     expect(activeParts(later).map(part => part.name)).toEqual(['orlando'])
     expect(partStage(later.parts![0])).toBe('Done')
     expect(jobTitle(later)).toBe('Discovering orlando')
+    expect(jobProgress(later)).toEqual({ done: 1, total: 2 })
     // The corpus-wide stages after them are the job's own.
     const [deriving] = fold([event('run-2', { type: 'step', step: 'extract' })], [later])
     expect(jobTitle(deriving)).toBe('Extracting')
+    // A stage the run does for every source at once counts its own list, once it has one.
+    expect(jobProgress(deriving)).toBeUndefined()
+    expect(jobProgress({ ...deriving, done: 30, total: 120 })).toEqual({ done: 30, total: 120 })
   })
 
   it('follows a collection from start to finish', () => {

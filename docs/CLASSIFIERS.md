@@ -413,14 +413,16 @@ The workspace's views sit in a sidebar grouped Collect, Classify and System, und
   viewer, a CSV as a table, HTML as the page and as its source. `GET
   /workspace/original` serves those bytes, and Download saves them. Collected HTML is
   served with a sandbox policy, so a page never runs on the workspace's origin.
-- **Classifiers** opens with **Run classifiers**: a source (all, or one), the checked
-  questions, the server's count and price of what would be sent, and one button —
+- **Classifiers** is one canvas with the run under it: a source (every one, or one), the
+  checked questions, the server's count and price of what would be sent, and one button —
   *Classify N documents* — that scores every indexed document in that scope, excluded ones
   too, with no cap. A document's own page has a **Classify** button for that document, and
-  the Corpus page, narrowed to one source, offers **Classify this source**. Below it the
-  canvas draws one chain at a time, panned and zoomed: a source
-  question on top, its answers along its foot, and each follow-up below the answer it
-  is asked after. Deleting a question moves its follow-ups up to the answer it followed. A question's
+  the Corpus page, narrowed to one source, offers **Classify this source**. The
+  canvas draws every question at once, read left to right: the documents in scope enter at
+  the left, the questions asked of all of them stack beside the entry, and each follow-up
+  sits to the right of the answer it is asked after. An answer's line says how many
+  documents gave it so far and what the policy does with them. Deleting a question moves
+  its follow-ups up to the answer it followed. A question's
   `when` names that answer as a tag (`page_kind:record`, or `spending` for a noul's yes);
   it is policy, so changing it makes no new version. Runs follow the tree: a checked
   follow-up is asked only of the documents whose answer leads to it (see

@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 
 import type { Question } from './api'
-import { classificationBadges, decisionLabels, decisionOf, estimateRun, optionScores, policyShort, reachOf, sortKeys } from './policy'
+import { classificationBadges, decisionLabels, decisionOf, estimateRun, landedOf, optionScores, policyShort, reachOf, sortKeys } from './policy'
 
 /**
  * The shapes the shipped defaults take, small enough to read here. The defaults
@@ -101,5 +101,26 @@ describe('labels', () => {
     expect(keys.slice(0, 3)).toEqual(['decision', 'resource', 'page_kind'])
     expect(keys).toContain('page_kind:navigation')
     expect(keys).toContain('laws')
+  })
+})
+
+describe('landedOf', () => {
+  // Ten bins of probability per tag, as the corpus facets carry them.
+  const scores = {
+    laws: [60, 10, 5, 5, 0, 4, 6, 0, 2, 8],
+    page_kind: [90, 0, 0, 0, 0, 0, 0, 0, 0, 10],
+    'page_kind:record': [20, 0, 0, 0, 0, 0, 0, 10, 20, 50],
+    'page_kind:navigation': [90, 0, 0, 0, 0, 0, 0, 0, 0, 10],
+  }
+
+  it('divides the documents a question was asked of among its answers', () => {
+    expect(landedOf(laws, scores)).toEqual({ asked: 100, by: { yes: 20, no: 80 } })
+    // A choice counts each option where it took half or more; a document that fits none counts under none.
+    expect(landedOf(junkGate, scores)).toEqual({ asked: 100, by: { record: 80, navigation: 10, calendar_or_directory: 0, unreadable: 0, other: 0 } })
+  })
+
+  it('has nothing to say of a question no run has asked', () => {
+    expect(landedOf(budget, scores)).toBeUndefined()
+    expect(landedOf(laws)).toBeUndefined()
   })
 })

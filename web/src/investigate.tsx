@@ -12,7 +12,7 @@ import { agentReport, frontPage, glanceOf, hostOf, pathOf, summaryOf, timelineOf
 import { queries } from './queries'
 import { BackToSources, ErrorBox, SectionHead, Spinner } from './ui'
 import { Button } from '@/components/ui/button'
-import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
+import { Dialog, DialogBody, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { Field, FieldDescription, FieldLabel } from '@/components/ui/field'
 import { Input } from '@/components/ui/input'
 import { Skeleton } from '@/components/ui/skeleton'
@@ -38,19 +38,19 @@ export function InvestigateDialog({ initial = '', onClose }: { initial?: string;
   const investigate = useInvestigate()
   return <Dialog open onOpenChange={next => !next && onClose()}>
     <DialogContent>
-      <form onSubmit={event => { event.preventDefault(); investigate.mutate(address, { onSuccess: onClose }) }} className="grid gap-5">
+      <form onSubmit={event => { event.preventDefault(); investigate.mutate(address, { onSuccess: onClose }) }} className="contents">
         <DialogHeader>
           <DialogTitle>Investigate an address</DialogTitle>
-          <DialogDescription>Asks which collection method recognises the site, fetches the address and shows what extraction makes of it. Nothing is added or stored in the corpus.</DialogDescription>
+          <DialogDescription>Finds how the site can be collected and shows what reading its page gives. Nothing is added or stored.</DialogDescription>
         </DialogHeader>
-        <Field>
+        <DialogBody className="grid gap-5"><Field>
           <FieldLabel htmlFor="investigate-address">Address</FieldLabel>
           <Input id="investigate-address" autoFocus value={address} onChange={event => setAddress(event.target.value)} placeholder="https://www.example.gov/" inputMode="url" required className="font-mono text-[13px]" />
           <FieldDescription>Keep the path: a method that walks a directory stays under the one it was pointed at.</FieldDescription>
         </Field>
-        {investigate.error && <ErrorBox error={investigate.error} />}
+        {investigate.error && <ErrorBox error={investigate.error} />}</DialogBody>
         <DialogFooter>
-          <Button type="button" variant="outline" onClick={onClose}>Cancel</Button>
+          <Button type="button" variant="ghost" onClick={onClose}>Cancel</Button>
           <Button type="submit" disabled={!address.trim() || investigate.isPending}>{investigate.isPending ? <Spinner /> : <Search />}Investigate</Button>
         </DialogFooter>
       </form>

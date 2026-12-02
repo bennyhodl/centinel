@@ -5,7 +5,7 @@ import { Picker } from './picker'
 import { queries } from './queries'
 import { ErrorBox, Segmented, Spinner } from './ui'
 import { Button } from '@/components/ui/button'
-import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
+import { Dialog, DialogBody, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { Field, FieldDescription, FieldGroup, FieldLabel, FieldSet } from '@/components/ui/field'
 import { Input } from '@/components/ui/input'
 import { Textarea } from '@/components/ui/textarea'
@@ -36,51 +36,51 @@ export function SourceSettings({ definition, options, onClose }: { definition: S
   })
   const site = Boolean(definition.site)
   return <Dialog open onOpenChange={next => !next && !save.isPending && onClose()}>
-    <DialogContent className="max-h-[90dvh] overflow-y-auto">
-      <form onSubmit={event => { event.preventDefault(); save.mutate() }} className="grid gap-5">
+    <DialogContent>
+      <form onSubmit={event => { event.preventDefault(); save.mutate() }} className="contents">
         <DialogHeader>
-          <DialogTitle>Source settings</DialogTitle>
-          <DialogDescription>{definition.id}. Changes apply to the next run. A run already started keeps its settings.</DialogDescription>
+          <DialogTitle>{definition.id} settings</DialogTitle>
+          <DialogDescription>They apply from the next run. A run already started keeps the ones it began with.</DialogDescription>
         </DialogHeader>
-        <FieldSet disabled={save.isPending}><FieldGroup>
+        <DialogBody><FieldSet disabled={save.isPending}><FieldGroup>
           {site && <>
             <Field>
-              <FieldLabel htmlFor="source-rps">Requests per second</FieldLabel>
-              <Input id="source-rps" type="number" step="any" min="0" value={rps} onChange={event => setRps(event.target.value)} placeholder={`Default: ${options.defaults.rps}`} />
-              <FieldDescription>Leave empty to inherit {options.defaults.rps} requests per second. Overrides must be greater than zero.</FieldDescription>
+              <FieldLabel htmlFor="source-rps">Requests a second</FieldLabel>
+              <Input id="source-rps" inputMode="decimal" value={rps} onChange={event => setRps(event.target.value)} placeholder={String(options.defaults.rps)} className="w-28" />
+              <FieldDescription>Empty uses the default, {options.defaults.rps}.</FieldDescription>
             </Field>
             <Field>
-              <FieldLabel>Discovery strategy</FieldLabel>
+              <FieldLabel>How addresses are found</FieldLabel>
               <Picker label="Discovery strategy" value={strategy} onChange={setStrategy} placeholder="Recognise on every run" find="Find a strategy" className="w-fit max-w-full" choices={[
                 { value: '', label: 'Recognise on every run' },
                 ...options.strategies.map(name => ({ value: name, label: name })),
                 ...(strategy && !options.strategies.includes(strategy) ? [{ value: strategy, label: `${strategy} (unavailable)` }] : []),
               ]} />
-              <FieldDescription>Pin a strategy after investigating the address, or let Centinel choose each time.</FieldDescription>
+              <FieldDescription>Pin the method an investigation recognised, or let every run work it out.</FieldDescription>
             </Field>
           </>}
           <Field>
-            <FieldLabel htmlFor="source-matches">URL substring filters</FieldLabel>
+            <FieldLabel htmlFor="source-matches">Only addresses containing</FieldLabel>
             <Textarea id="source-matches" value={matches} onChange={event => setMatches(event.target.value)} rows={3} placeholder={'/agenda/\nbudget'} className="font-mono text-[13px]" />
-            <FieldDescription>One substring per line. Collect a URL when it contains any of them. Leave empty to collect every URL.</FieldDescription>
+            <FieldDescription>One a line; an address with any of them is collected. Empty collects every address.</FieldDescription>
           </Field>
           {!site && <>
             <Field>
-              <FieldLabel htmlFor="source-lang">Caption and transcription language</FieldLabel>
-              <Input id="source-lang" value={lang} onChange={event => setLang(event.target.value)} placeholder={`Default: ${options.defaults.lang}`} />
-              <FieldDescription>A language code such as en or es. Leave empty to inherit {options.defaults.lang}.</FieldDescription>
+              <FieldLabel htmlFor="source-lang">Language</FieldLabel>
+              <Input id="source-lang" value={lang} onChange={event => setLang(event.target.value)} placeholder={options.defaults.lang} className="w-28" />
+              <FieldDescription>The code captions and transcripts are asked for in, such as en or es. Empty uses {options.defaults.lang}.</FieldDescription>
             </Field>
             <Field>
               <FieldLabel>Audio fallback</FieldLabel>
               <Segmented small label="Audio fallback" value={audio} onChange={setAudio} options={[['default', 'Default'], ['true', 'When captions are missing'], ['false', 'Never']]} />
-              <FieldDescription>Audio from videos without captions becomes searchable through transcription.</FieldDescription>
+              <FieldDescription>A video without captions can be transcribed from its audio.</FieldDescription>
             </Field>
           </>}
-        </FieldGroup></FieldSet>
-        {save.error && <ErrorBox error={save.error} />}
+          {save.error && <ErrorBox error={save.error} />}
+        </FieldGroup></FieldSet></DialogBody>
         <DialogFooter>
-          <Button type="button" variant="outline" disabled={save.isPending} onClick={onClose}>Cancel</Button>
-          <Button type="submit" disabled={save.isPending || (rps !== '' && !(Number(rps) > 0))}>{save.isPending && <Spinner />}Save changes</Button>
+          <Button type="button" variant="ghost" disabled={save.isPending} onClick={onClose}>Cancel</Button>
+          <Button type="submit" disabled={save.isPending || (rps !== '' && !(Number(rps) > 0))}>{save.isPending && <Spinner />}Save</Button>
         </DialogFooter>
       </form>
     </DialogContent>

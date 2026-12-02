@@ -68,3 +68,36 @@ export function SourcePicker({ value, onChange, all, placeholder = 'Choose a sou
   ]
   return <Picker value={value} onChange={onChange} choices={choices} placeholder={all ?? placeholder} find="Find a source" label="Source" className={className} />
 }
+
+/**
+ * Picks any number of sources from a list that can be typed into: the multiple of
+ * `SourcePicker`. A chosen name the archive no longer has stays listed, marked, so it can
+ * be taken out.
+ */
+export function SourceChecklist({ chosen, onChange, sources }: {
+  chosen: string[]
+  onChange: (chosen: string[]) => void
+  /** Every source on offer, and a word beside one worth knowing about. */
+  sources: Array<{ id: string; note?: string }>
+}) {
+  const [typed, setTyped] = useState('')
+  const words = typed.trim().toLowerCase()
+  const missing = chosen.filter(id => !sources.some(source => source.id === id)).map(id => ({ id, note: 'no longer a source', gone: true }))
+  const shown = [...missing, ...sources.map(source => ({ ...source, gone: false }))].filter(source => !words || source.id.toLowerCase().includes(words))
+  const toggle = (id: string) => onChange(chosen.includes(id) ? chosen.filter(other => other !== id) : [...chosen, id])
+  return <div className="rounded-lg bg-muted/60 p-1.5">
+    {sources.length > 7 && <Input value={typed} onChange={event => setTyped(event.target.value)} placeholder="Find a source" aria-label="Find a source" className="mb-1.5 h-8 bg-background text-[13px]" />}
+    <div className="grid max-h-52 grid-cols-1 overflow-y-auto" role="group" aria-label="Sources">
+      {shown.map(source => {
+        const on = chosen.includes(source.id)
+        return <button type="button" role="checkbox" aria-checked={on} key={source.id} onClick={() => toggle(source.id)} className="flex min-h-8 w-full min-w-0 items-center gap-2 rounded-md px-2 py-1 text-left text-[13px] hover:bg-background">
+          <span className={`grid size-4 shrink-0 place-items-center rounded-[5px] ${on ? 'bg-foreground text-background' : 'bg-background shadow-[inset_0_0_0_1px_var(--input)]'}`}>{on && <Check className="size-3" strokeWidth={3} />}</span>
+          <SourceIcon source={source.id} size={14} />
+          <span className={`min-w-0 flex-1 truncate ${source.gone ? 'text-destructive' : ''}`}>{source.id}</span>
+          {source.note && <span className={`shrink-0 text-xs ${source.gone ? 'text-destructive' : 'text-muted-foreground'}`}>{source.note}</span>}
+        </button>
+      })}
+      {!shown.length && <p className="px-2 py-2 text-[13px] text-muted-foreground">Nothing matches.</p>}
+    </div>
+  </div>
+}

@@ -78,13 +78,30 @@ const verbs: Record<string, string> = {
 }
 
 /** The stage a step names: `tampa.gov · collect` is `collect`, and so is a bare `collect`. */
-const stageOf = (step: string) => step.split(' · ').at(-1)!
+export const stageOf = (step: string) => step.split(' · ').at(-1)!
 
 /** Whether a part's stages are over. `run` says so with a step of its own. */
 export const partOver = (part: JobPart) => part.step !== undefined && stageOf(part.step) === 'done'
 
 /** The parts of a job still under way. */
 export const activeParts = (job: Pick<JobState, 'parts'>) => (job.parts ?? []).filter(part => !partOver(part))
+
+/** Whether a part has begun and is not over: the sources a run has in hand right now. */
+export const partStarted = (part: JobPart) => part.step !== undefined && !partOver(part)
+
+/** Whether a run is still walking its sources one by one, before the stages it does for all of them at once. */
+export const inParts = (job: Pick<JobState, 'step' | 'parts' | 'outcome'>) => !job.step && !job.outcome && (job.parts?.length ?? 0) > 1
+
+/**
+ * How far along a job is in what it is doing now. A run walking several sources has no
+ * work list of its own, so it is counted in sources: each one over is one, and each one
+ * under way is as much of one as it has got through. Anything else is its own count.
+ */
+export function jobProgress(job: Pick<JobState, 'step' | 'parts' | 'outcome' | 'done' | 'total'>): { done: number; total: number } | undefined {
+  if (!inParts(job)) return job.total ? { done: job.done ?? 0, total: job.total } : undefined
+  const parts = job.parts!
+  return { done: parts.reduce((sum, part) => sum + (partOver(part) ? 1 : part.total ? (part.done ?? 0) / part.total : 0), 0), total: parts.length }
+}
 
 const nouns: Record<string, string> = {
   run: 'Collection', classify: 'Classifier run', ingest: 'Ingest', crumbs: 'Recording links',
@@ -114,11 +131,11 @@ export const partStage = (part: JobPart) => !part.step ? 'Waiting' : partOver(pa
  * What a job is doing, in words: `Collecting tampa.gov`, `Embedding`. The stage comes from
  * the step `run` names (`tampa.gov · collect`), or from the job's own kind when it is one
  * stage on its own. A run walking several sources at once has no one stage to name, so
- * it says how many it is collecting.
+ * it says how many the run covers; how many of them are done is the progress beside it.
  */
 export function jobTitle(job: Pick<JobState, 'kind' | 'step' | 'parts'>): string {
   const active = activeParts(job)
-  if (!job.step && active.length > 1) return `Collecting ${active.length} sources`
+  if (!job.step && active.length > 1) return `Collecting ${job.parts!.length} sources`
   const [first, second] = (job.step || active[0]?.step || job.kind).split(' · ')
   const [source, stage] = second === undefined ? ['', first] : [first, second]
   const verb = verbs[stage] || stage

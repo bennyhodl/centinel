@@ -5,7 +5,7 @@ import { Plus } from 'lucide-react'
 import { api, type NewSource } from './api'
 import { ErrorBox, Segmented, Spinner } from './ui'
 import { Button } from '@/components/ui/button'
-import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
+import { Dialog, DialogBody, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { Field, FieldDescription, FieldGroup, FieldLabel } from '@/components/ui/field'
 import { Input } from '@/components/ui/input'
 
@@ -26,12 +26,12 @@ export function AddSource({ initial, onClose }: { initial: NewSource; onClose: (
   })
   return <Dialog open onOpenChange={next => !next && onClose()}>
     <DialogContent>
-      <form onSubmit={event => { event.preventDefault(); add.mutate() }} className="grid gap-5">
+      <form onSubmit={event => { event.preventDefault(); add.mutate() }} className="contents">
         <DialogHeader>
           <DialogTitle>Add a source</DialogTitle>
-          <DialogDescription>Defines it in the store. Nothing is collected until you run it.</DialogDescription>
+          <DialogDescription>Nothing is collected until you run it.</DialogDescription>
         </DialogHeader>
-        <FieldGroup>
+        <DialogBody><FieldGroup>
           <Segmented label="Kind" value={kind} onChange={setKind} options={[['site', 'Website'], ['channel', 'YouTube channel']]} small />
           <Field>
             <FieldLabel htmlFor="source-id">Id</FieldLabel>
@@ -43,10 +43,10 @@ export function AddSource({ initial, onClose }: { initial: NewSource; onClose: (
             <Input id="source-address" value={address} onChange={event => setAddress(event.target.value)} placeholder={kind === 'site' ? 'https://www.tampa.gov/' : 'https://www.youtube.com/@CityofTampa'} required className="font-mono text-[13px]" />
             {initial.strategy && <FieldDescription>Collected by <span className="font-mono">{initial.strategy}</span>, which recognised it.</FieldDescription>}
           </Field>
-        </FieldGroup>
-        {add.error && <ErrorBox error={add.error} />}
+          {add.error && <ErrorBox error={add.error} />}
+        </FieldGroup></DialogBody>
         <DialogFooter>
-          <Button type="button" variant="outline" onClick={onClose}>Cancel</Button>
+          <Button type="button" variant="ghost" onClick={onClose}>Cancel</Button>
           <Button type="submit" disabled={!id.trim() || !address.trim() || add.isPending}>{add.isPending ? <Spinner /> : <Plus />}Add</Button>
         </DialogFooter>
       </form>
