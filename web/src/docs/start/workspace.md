@@ -43,6 +43,10 @@ for how far along it is. Click one to follow its log. Below it is your account: 
 **Accounts** (administrators approve or revoke access there), documentation, the light and
 dark toggle, this page's version and signing out.
 
+Press `/` on any page to put the caret in its search or find box. A button that is only an
+icon says what it does when the pointer rests on it; once one has, its neighbours answer at
+once.
+
 ## Administrator actions
 
 Collection, classifier and system controls require an administrator's browser session.

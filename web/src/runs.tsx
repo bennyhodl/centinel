@@ -1,16 +1,15 @@
 import React, { useEffect, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { getRouteApi } from '@tanstack/react-router'
+import { getRouteApi, Link } from '@tanstack/react-router'
 import { ChevronLeft, CircleAlert, CircleCheck, RotateCcw } from 'lucide-react'
-import { type OutcomeTotals, type ResultOutcome, type Run, type RunDetailQuery, type RunSummary } from './api'
+import { type OutcomeTotals, type Run, type RunDetailQuery, type RunSummary } from './api'
 import { queries, startView } from './queries'
-import { Button } from '@/components/ui/button'
 import { Skeleton } from '@/components/ui/skeleton'
-import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { money, number, plural, seconds, tail } from './format'
 import { again, continuable, LiveRun, useRunDetail } from './live'
 import { ResultsSection } from './results'
-import { DocumentLink, Empty, ErrorBox, LIST_ROW, PageHeader, Pager, Spinner, When } from './ui'
+import { SourceIcon } from './host-icon'
+import { DocumentLink, Empty, ErrorBox, IconButton, LIST_ROW, PageHeader, Pager, Segmented, shortSha, Spinner, When } from './ui'
 
 const route = getRouteApi('/_workspace/_admin/runs')
 
@@ -39,7 +38,7 @@ export function Runs() {
     {query.error && <ErrorBox error={query.error} />}
     {running.map(run => <LiveRun key={run.id} id={run.id} />)}
     <section className="grid">
-      {runs.filter(run => run.status !== 'running').map(run => <HistoryRow key={run.id} summary={run} onOpen={outcome => navigate({ search: { run: run.id, page: search.page, outcome } })} />)}
+      {runs.filter(run => run.status !== 'running').map(run => <HistoryRow key={run.id} summary={run} page={search.page} />)}
       {query.data && !runs.length && <Empty>No runs yet. Start one on the Classifiers page.</Empty>}
       {query.data && pages > 1 && <Pager page={search.page} pages={pages} onPage={page => navigate({ search: { run: '', page, outcome: '' } })} />}
     </section>
@@ -59,14 +58,13 @@ const FELL: Array<[keyof OutcomeTotals, string]> = [['kept', 'bg-foreground'], [
  * documents waiting on a person says so, and opens on those. What can be done with a run
  * (continue it, run it again) is on its page.
  */
-function HistoryRow({ summary, onOpen }: { summary: RunSummary; onOpen: (outcome: ResultOutcome) => void }) {
+function HistoryRow({ summary, page }: { summary: RunSummary; /** The page of the list it sits on, kept in the address so Back returns there. */ page: number }) {
   const totals = summary.outcomes
   const failed = summary.status === 'failed' || summary.status === 'interrupted' || summary.status === 'stopped'
   const review = totals?.review || 0
   const decided = totals ? FELL.reduce((sum, [key]) => sum + (totals[key] || 0), 0) : 0
   const errors = totals?.errors || 0
-  const open = () => onOpen(review ? 'review' : '')
-  return <div role="button" tabIndex={0} onClick={open} onKeyDown={event => event.key === 'Enter' && open()} title={`${summary.id} · ${summary.model}`} className={`${ROW} cursor-pointer`}>
+  return <Link to="/runs" search={{ run: summary.id, page, outcome: review ? 'review' : '' }} title={`${summary.id} · ${summary.model}`} className={`${ROW} outline-none focus-visible:bg-hover`}>
     {failed || (errors > 0 && errors === decided) ? <CircleAlert className="size-4 text-destructive" aria-label={failed ? 'Stopped' : 'Every document failed'} /> : <CircleCheck className="size-4 text-moss" aria-label="Finished" />}
     <span className="min-w-0 truncate text-sm"><b className="font-medium">{plural(summary.document_count, 'document')}</b>{summary.asked && <span className="text-muted-foreground"> · {summary.asked}</span>}</span>
     <span className="flex h-1.5 overflow-hidden rounded-full bg-track max-md:hidden" title={totals ? FELL.map(([key]) => `${number(totals[key] || 0)} ${key}`).join(' · ') : undefined}>
@@ -76,7 +74,7 @@ function HistoryRow({ summary, onOpen }: { summary: RunSummary; onOpen: (outcome
       {failed ? (continuable(summary) ? 'Stopped · can continue' : `Stopped${summary.error ? ` · ${summary.error}` : ''}`) : review ? `${number(review)} to review` : errors ? plural(errors, 'error') : totals ? 'Nothing to review' : ''}
     </span>
     <When at={summary.created_at} className="text-right text-xs text-muted-foreground max-md:col-start-3 max-md:row-start-1" />
-  </div>
+  </Link>
 }
 
 function RunDetail({ run, view, setView, loading }: { run: Run; view: RunDetailQuery; setView: (view: RunDetailQuery) => void; loading: boolean }) {
@@ -89,18 +87,49 @@ function RunDetail({ run, view, setView, loading }: { run: Run; view: RunDetailQ
   })
   const questions = run.effective_questions?.length ? run.effective_questions : run.questions
   const inputTotal = run.view?.input_total ?? run.inputs.length
+  // The results are what the page is for. What was asked, what went in and how it ran are a press away.
+  const [show, setShow] = useState<Showing>('results')
+  const views = <Segmented small label="What to show of this run" value={show} onChange={setShow} options={[['results', 'Results'], ['questions', plural(questions.length, 'question')], ['inputs', 'Inputs'], ['details', 'Details']]} />
   return <section className="min-w-0">
-    <LiveRun id={run.id} initialRun={run} embedded onOutcome={outcome => setView({ ...view, outcome, page: 1 })}
-      actions={<Button variant="outline" disabled={running || repeat.isPending || !inputTotal} onClick={() => repeat.mutate()}><RotateCcw />{repeat.isPending ? 'Starting…' : 'Run again'}</Button>} />
+    <LiveRun id={run.id} initialRun={run} embedded onOutcome={outcome => { setShow('results'); setView({ ...view, outcome, page: 1 }) }}
+      actions={<IconButton variant="outline" label={repeat.isPending ? 'Starting…' : 'Run it again, over the same documents'} disabled={running || repeat.isPending || !inputTotal} onClick={() => repeat.mutate()}>{repeat.isPending ? <Spinner /> : <RotateCcw />}</IconButton>} />
     {repeat.error && <ErrorBox error={repeat.error} />}
-    <Tabs defaultValue="results"><TabsList><TabsTrigger value="results">Results</TabsTrigger><TabsTrigger value="questions">Questions</TabsTrigger><TabsTrigger value="inputs">Inputs · {number(inputTotal)}</TabsTrigger><TabsTrigger value="settings">Settings</TabsTrigger></TabsList>
-      <TabsContent value="results"><ResultsSection run={run} questions={questions} view={view} setView={setView} loading={loading} /></TabsContent>
-      <TabsContent value="questions"><div className="grid gap-3 [&>div]:rounded-md [&>div]:border [&>div]:p-3 [&_h4]:mb-2 [&_h4]:font-mono [&_h4]:text-sm [&_small]:text-muted-foreground [&_p]:text-sm [&_ul]:mt-2 [&_ul]:list-disc [&_ul]:pl-4 [&_li]:text-sm [&_em]:text-xs [&_em]:not-italic [&_em]:text-muted-foreground">{questions.map(question => <div key={question.id}><h4>{question.id} <small>v{question.version} · {question.kind === 'choice' ? 'choice' : 'yes / no'}</small></h4><p>{question.instructions}</p>{question.options?.length ? <ul>{question.options.map(option => <li key={option.id}><b>{option.id}</b> <em>{option.action}</em> {option.description}</li>)}</ul> : null}</div>)}</div></TabsContent>
-      <TabsContent value="inputs">{run.scope && <p className="m-2 text-xs text-muted-foreground">A scoped run keeps no list: it covered {run.scope.document ? 'one document' : run.scope.source ? `every document in ${run.scope.source}` : 'the whole corpus'} as the index stood, {number(inputTotal)} at the start.</p>}<div className="grid [&_a]:grid [&_a]:grid-cols-[34px_minmax(0,1fr)] [&_a]:gap-2 [&_a]:p-2 [&_small]:block [&_small]:truncate [&_small]:text-xs [&_small]:text-muted-foreground [&_b]:block [&_b]:truncate [&_b]:text-sm">{(run.inputs || []).map((doc, index) => <DocumentLink doc={doc} key={`${doc.source}:${doc.resource}:${doc.derived_sha}`}><span>{String(index + 1).padStart(2, '0')}</span><div><b>{tail(doc.resource)}</b><small>{doc.source} · {doc.derived_sha}</small></div></DocumentLink>)}</div>{inputTotal > run.inputs.length && <p className="m-2 text-xs text-muted-foreground">The first {number(run.inputs.length)} of {number(inputTotal)} inputs. The run keeps all of them, and “Run again” uses all of them.</p>}</TabsContent>
-      <TabsContent value="settings"><dl className="grid grid-cols-[160px_minmax(0,1fr)] text-sm [&_dt]:p-2 [&_dt]:text-muted-foreground [&_dd]:p-2 [&_dd]:wrap-anywhere"><dt>Model</dt><dd>{run.model}</dd><dt>Input tokens</dt><dd>{number(run.input_tokens)}</dd><dt>Cost</dt><dd>{money(run.cost_usd)}</dd><dt>Duration</dt><dd>{seconds(run.duration_ms)}</dd><dt>Throughput</dt><dd>{run.throughput_docs_sec == null ? 'Unknown' : `${run.throughput_docs_sec.toFixed(2)} documents a second`}</dd>{Object.entries(run.settings || {}).map(([key, value]) => <React.Fragment key={key}><dt>{key.replaceAll('_', ' ')}</dt><dd className="font-mono">{typeof value === 'string' ? value || 'Any' : JSON.stringify(value)}</dd></React.Fragment>)}</dl></TabsContent>
-    </Tabs>
+    {show === 'results'
+      ? <ResultsSection run={run} questions={questions} view={view} setView={setView} loading={loading} aside={views} />
+      : <div className="grid grid-cols-1 gap-4">
+        <div className="flex justify-end">{views}</div>
+        {show === 'questions' && <div className="grid grid-cols-1 gap-7">{questions.map(question => <div key={question.id} className="grid gap-1.5">
+          <h3 className="flex items-baseline gap-2 font-mono text-[13px] font-medium">{question.id}<span className="font-sans text-xs font-normal text-muted-foreground">v{question.version} · {question.kind === 'choice' ? 'one of a set' : 'yes or no'}{question.when ? ` · asked after ${question.when}` : ''}</span></h3>
+          <p className="max-w-[70ch] text-sm leading-6">{question.instructions}</p>
+          {question.options?.length ? <dl className="grid max-w-[80ch] grid-cols-1 gap-x-4 gap-y-1.5 pt-1 text-[13px] leading-5 sm:grid-cols-[minmax(0,12rem)_minmax(0,1fr)]">{question.options.map(option => <React.Fragment key={option.id}>
+            <dt className="flex items-baseline gap-2 font-mono text-xs font-medium">{option.id}{option.action !== 'keep' && <span className={`font-sans font-normal ${option.action === 'exclude' ? 'text-destructive' : 'text-moss'}`}>{option.action === 'exclude' ? 'excludes' : 'tags'}</span>}</dt>
+            <dd className="text-muted-foreground max-sm:pb-2">{option.description}</dd>
+          </React.Fragment>)}</dl> : null}
+        </div>)}</div>}
+        {show === 'inputs' && <div className="grid grid-cols-1">
+          {run.scope && <p className="pb-2 text-[13px] text-muted-foreground">A run over a scope keeps no list. It covered {run.scope.document ? 'one document' : run.scope.source ? `every document in ${run.scope.source}` : 'the whole corpus'} as the index stood: {number(inputTotal)} at the start.</p>}
+          {(run.inputs || []).map(doc => <DocumentLink doc={doc} key={`${doc.source}:${doc.resource}:${doc.derived_sha}`} className={`flex h-11 min-w-0 items-center gap-3 ${LIST_ROW}`}>
+            <SourceIcon source={doc.source} size={16} />
+            <span className="min-w-0 shrink-0 truncate text-sm font-medium max-sm:max-w-[60%]">{tail(doc.resource)}</span>
+            <span className="min-w-0 flex-1 truncate text-xs text-muted-foreground">{doc.source}</span>
+            <span className="shrink-0 font-mono text-xs text-muted-foreground max-sm:hidden">{shortSha(doc.derived_sha)}</span>
+          </DocumentLink>)}
+          {inputTotal > run.inputs.length && <p className="pt-2 text-[13px] text-muted-foreground">The first {number(run.inputs.length)} of {number(inputTotal)}. The run keeps all of them, and running it again uses all of them.</p>}
+        </div>}
+        {show === 'details' && <dl className="grid grid-cols-[minmax(0,2fr)_minmax(0,3fr)] gap-x-4 gap-y-2.5 text-[13px] sm:grid-cols-[180px_minmax(0,1fr)] [&_dd]:wrap-anywhere [&_dt]:text-muted-foreground">
+          <dt>Model</dt><dd className="font-mono">{run.model}</dd>
+          <dt>Input tokens</dt><dd className="tabular-nums">{number(run.input_tokens)}</dd>
+          <dt>Cost</dt><dd className="tabular-nums">{money(run.cost_usd)}</dd>
+          <dt>Took</dt><dd>{seconds(run.duration_ms)}</dd>
+          <dt>Pace</dt><dd>{run.throughput_docs_sec == null ? 'Unknown' : `${run.throughput_docs_sec.toFixed(2)} documents a second`}</dd>
+          <dt>Run</dt><dd className="font-mono">{run.id}</dd>
+          {Object.entries(run.settings || {}).map(([key, value]) => <React.Fragment key={key}><dt className="first-letter:uppercase">{key.replaceAll('_', ' ')}</dt><dd className="font-mono">{typeof value === 'string' ? value || 'Any' : JSON.stringify(value)}</dd></React.Fragment>)}
+        </dl>}
+      </div>}
   </section>
 }
+
+type Showing = 'results' | 'questions' | 'inputs' | 'details'
 
 /** The ledger before it arrives: the real header, each row masked. */
 export function RunsSkeleton() {

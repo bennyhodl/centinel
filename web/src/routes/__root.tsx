@@ -20,6 +20,9 @@ export const Route = createRootRouteWithContext<{ queryClient: QueryClient }>()(
       { title: 'Centinel' },
       { name: 'viewport', content: 'width=device-width, initial-scale=1' },
       { name: 'color-scheme', content: 'light dark' },
+      // The ground colour of each theme, so a phone's status bar is the page's own colour.
+      { name: 'theme-color', content: '#F1EDE4', media: '(prefers-color-scheme: light)' },
+      { name: 'theme-color', content: '#110F0C', media: '(prefers-color-scheme: dark)' },
       { name: 'centinel-version', content: __CENTINEL_VERSION__ },
     ],
     links: [

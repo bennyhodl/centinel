@@ -247,7 +247,19 @@
     }
   body {
     @apply bg-ground font-sans text-foreground antialiased;
+    -webkit-tap-highlight-color: transparent;
     }
+  /* A heading breaks into lines of like length; a paragraph does not leave one word on its last. */
+  h1, h2, h3 { text-wrap: balance; }
+  p { text-wrap: pretty; }
+  /* No wait for a second tap on anything meant to be pressed. */
+  a, button, summary, label, input, textarea, [role=button], [role=checkbox], [role=radio] { touch-action: manipulation; }
+}
+
+/* Under a finger, a button that is only its icon takes a touch a little past its edge: 44px across for the usual 36. */
+@media (pointer: coarse) {
+  [data-slot=button][data-size^=icon] { position: relative; }
+  [data-slot=button][data-size^=icon]::after { content: ''; position: absolute; inset: -4px; }
 }
 
 /* The activity line creeps toward the end and holds, so a long wait still reads as work. */

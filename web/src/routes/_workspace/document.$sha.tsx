@@ -6,6 +6,7 @@ import { api, DEFAULT_MODEL, originalUrl, type ReadReport } from '../../api'
 import { SourceIcon } from '../../host-icon'
 import { queries } from '../../queries'
 import { parseCsv } from '../../csv'
+import { ExtractedText } from '../../reading'
 import { number, tail, when } from '../../format'
 import { documentTransition, ErrorBox, IconButton, PageHeader, SectionHead, SEGMENT, SEGMENTS, shortSha } from '../../ui'
 import { Button } from '@/components/ui/button'
@@ -71,7 +72,7 @@ function Reader() {
           {current === 'Page' && <iframe title="Page as collected" sandbox="" src={originalUrl(read.blob_sha, read.source)} className="h-[calc(var(--panel-h)-13rem)] min-h-96 w-full rounded-lg border bg-white" />}
           {current === 'Source' && <Source read={read} />}
           {current === 'Table' && <CsvTable read={read} />}
-          {current === 'Text' && <TextBody text={read.text} />}
+          {current === 'Text' && <ExtractedText text={read.text} className="max-w-[76ch]" />}
         </div>
         <aside className="grid w-full shrink-0 content-start gap-4 xl:w-[240px]">
           <div className="grid gap-3">
@@ -91,33 +92,6 @@ function Reader() {
       </div>
     </> : <div className="py-6 text-sm text-muted-foreground">Reading the complete document…</div>}
   </>
-}
-
-const TEXT_CHUNK_LINES = 50
-
-/** Extracted document text, chunked with `content-visibility: auto` on large files so multi-MB text never freezes layout. */
-function TextBody({ text }: { text: string }) {
-  const chunks = useMemo(() => {
-    if (text.length < 32_768) return null
-    const lines = text.split('\n')
-    if (lines.length <= 300) return null
-    const out: string[] = []
-    for (let i = 0; i < lines.length; i += TEXT_CHUNK_LINES) {
-      out.push(lines.slice(i, i + TEXT_CHUNK_LINES).join('\n'))
-    }
-    return out
-  }, [text])
-
-  if (!chunks) {
-    return <pre className="max-w-[76ch] whitespace-pre-wrap wrap-anywhere font-reading text-base leading-[26px]">{text}</pre>
-  }
-  return <div className="max-w-[76ch] font-reading text-base leading-[26px]">
-    {chunks.map((chunk, i) => (
-      <pre key={i} className="m-0 whitespace-pre-wrap wrap-anywhere font-reading" style={{ contentVisibility: 'auto', containIntrinsicSize: 'auto 1400px' }}>
-        {chunk}
-      </pre>
-    ))}
-  </div>
 }
 
 function Fact({ label, children }: { label: string; children: React.ReactNode }) {

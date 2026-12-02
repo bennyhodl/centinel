@@ -41,14 +41,17 @@ The totals count documents by what the policy decided about them.
 
 | Outcome | Means |
 |---|---|
-| **Exclude** | Out of search, because a question's exclude action cleared its threshold. |
-| **Review** | Held for a person: some answer fell between a question's review floor and its threshold. |
+| **To review** | Held for a person: some answer fell between a question's review floor and its threshold. |
+| **Kept** | Scored, and nothing applied. |
 | **Tagged** | Kept, with at least one tag from a question that tags. |
-| **Keep** | Scored, and nothing applied. |
+| **Excluded** | Out of search, because a question's exclude action cleared its threshold. |
 | **Not asked** | No question of this run reached it. A follow-up whose parent did not lead here, for instance. |
-| **Error** | Jev could not answer. The result keeps Jev's own error text. |
+| **Errors** | Jev could not answer. The result keeps Jev's own error text. |
 
-Click a total to filter the results to it. The results table is sorted and filtered on the
+A finished run's page is its results. The bar at the top is the whole run, coloured by
+outcome, and the row under it is both the bar's legend and the filter: press an outcome to
+see only those documents. Beside the filter, **N questions**, **Inputs** and **Details** show
+what the run asked, what it was given, and how it ran. The results table is sorted and filtered on the
 server, so a run over the whole corpus never goes to the browser at once. Click a score column
 to sort by it, high to low first; press the option a choice landed on to sort by how likely
 that option is. Each document links to the [reader](read.md).
@@ -66,7 +69,7 @@ anything again.
 - **Continue** is offered on a run that **stopped** or was **interrupted**. It keeps the same
   scope, questions and settings, and asks only the documents no run in the chain has
   answered. Fix the account first if Jev refused it.
-- **Run again** repeats a run: the same scope, or the same documents when it was a sample,
+- **Run again**, the arrow at the top of a run's page, repeats a run: the same scope, or the same documents when it was a sample,
   with the same questions and model. Use it after changing a question, or on a corpus that
   has grown.
 

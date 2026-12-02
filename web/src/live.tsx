@@ -31,7 +31,7 @@ function useClock(on: boolean) {
  * One colour per decision: ink is kept, the flame needs a person, faded ink is excluded.
  * "Not asked" only shows when a run has some: documents no question of the chain reached.
  */
-const segments = [
+export const segments = [
   { key: 'kept', outcome: 'keep', label: 'keep', colour: 'bg-foreground' },
   { key: 'review', outcome: 'review', label: 'need you', colour: 'bg-flame' },
   { key: 'excluded', outcome: 'exclude', label: 'exclude', colour: 'bg-stone' },
@@ -125,13 +125,15 @@ export function LiveRun({ id, initialRun, embedded, preview, actions, onDismiss,
     : failed ? { text: 'Stopped', tone: 'text-destructive', mark: <CircleAlert className="size-3.5" /> }
       : { text: preview ? 'Preview finished' : 'Finished', tone: 'text-moss', mark: <CircleCheck className="size-3.5" /> }
   const facts = [seconds(elapsed), run.cost_usd != null && money(run.cost_usd), run.input_tokens && `${compact(run.input_tokens)} tokens`].filter(Boolean).join(' · ')
+  // On a finished run's own page the results' filter is the legend, so it is not drawn twice.
+  const legend = running || !embedded
 
   return <section aria-live="polite" className={`mb-7 grid gap-5 ${embedded && !running ? '' : `rounded-xl p-5 ${running ? 'bg-flame-wash' : 'bg-muted/60'}`}`}>
     <div className="flex flex-wrap items-start justify-between gap-6">
       <div className="grid min-w-0 flex-1 gap-1.5">
         <span className={`inline-flex items-center gap-2 text-xs font-medium ${state.tone}`}>{state.mark}<span className="first-letter:uppercase">{state.text}</span><span className="font-normal text-muted-foreground">{facts}</span></span>
-        <h2 className="text-xl leading-7 font-semibold tracking-[-0.015em]">{asked(run)}</h2>
-        <span className="text-[13px] text-muted-foreground" title={`${run.id} · ${run.model} · as of ${run.evaluation_date}`}><span className="first-letter:uppercase">{covered(run)}</span>{run.scope ? ` · ${plural(total, 'document')}` : ''} · {plural(run.questions.length, 'question')} · <When at={run.created_at} />{run.continue_from ? ' · continues an earlier run' : ''}</span>
+        <h2 className="text-xl leading-7 font-semibold tracking-[-0.015em] first-letter:uppercase">{covered(run)}</h2>
+        <span className="text-[13px] leading-5 text-muted-foreground" title={`${run.id} · ${run.model} · as of ${run.evaluation_date}`}>{run.scope ? `${plural(total, 'document')} · ` : ''}<When at={run.created_at} />{run.continue_from ? ' · continues an earlier run' : ''} · asked <span className="text-foreground/80">{asked(run)}</span></span>
       </div>
       <div className="flex shrink-0 items-center gap-2">
         {actions}
@@ -146,12 +148,12 @@ export function LiveRun({ id, initialRun, embedded, preview, actions, onDismiss,
         {totals && segments.map(segment => totals[segment.key] ? <i key={segment.key} className={segment.colour} style={{ width: `${(totals[segment.key] ?? 0) / Math.max(1, total) * 100}%` }} /> : null)}
         {running && <i className="animate-pulse bg-dot" style={{ width: `${(view?.in_flight?.length || 0) / Math.max(1, total) * 100}%` }} />}
       </div>
-      <div className="flex flex-wrap items-center gap-x-6 gap-y-2">
+      {legend && <div className="flex flex-wrap items-center gap-x-6 gap-y-2">
         {segments.map(segment => 'quiet' in segment && !totals?.[segment.key] ? null : <Legend key={segment.key} colour={segment.colour} count={totals?.[segment.key] ?? 0} label={segment.label} onClick={() => go(segment.outcome)} />)}
         <Legend colour="bg-moss" count={totals?.tagged ?? 0} label="tagged" onClick={() => go('tag')} />
         {!!totals?.sampled && <span className="text-[13px] text-muted-foreground">{number(totals.sampled)} sampled</span>}
         <span className="ml-auto text-[13px] text-muted-foreground">{number(scored)} of {number(total)}{running && left != null ? ` · ~${seconds(left)} left` : ''}{running ? ` · ${number(view?.in_flight?.length ?? 0)} in flight to Jev` : ''}</span>
-      </div>
+      </div>}
     </div>
 
     {running && <div className="grid gap-6 lg:grid-cols-[minmax(0,1fr)_minmax(0,1.4fr)]">
