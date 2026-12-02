@@ -1,4 +1,4 @@
-import { useEffect, useState, useSyncExternalStore } from 'react'
+import { createContext, useContext, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { useIsFetching, useIsMutating, useQueryErrorResetBoundary } from '@tanstack/react-query'
 import { rootRouteId, useLocation, useMatches, useRouter, useRouterState, type ErrorComponentProps } from '@tanstack/react-router'
 import { RotateCcw } from 'lucide-react'
@@ -80,6 +80,31 @@ export function Candle({ className = '' }: { className?: string }) {
   </span>
 }
 
+/** Whether what is drawn sits inside a layout's chrome: the workspace's rail and panel, or the sign-in column. */
+export const InChrome = createContext(false)
+
+/** How long a stand-in for the whole page holds its bars back, counted from when the page began to load. */
+const HOLD_MS = 320
+
+/**
+ * For the element a whole-page stand-in is drawn in. Its bars wait `HOLD_MS` from the
+ * start of the page's load before they show, so a start that is over in a blink goes from
+ * the bare frame to the page with no skeleton between. The stand-in is drawn more than
+ * once on the way in — ahead of the browser, then as the scripts start, then while the
+ * account is read — and each drawing counts from the same start, so bars that are
+ * already showing stay, and bars that are not yet due stay back.
+ */
+export function useHeldBack<T extends HTMLElement>() {
+  const ref = useRef<T>(null)
+  useLayoutEffect(() => {
+    const left = Math.max(0, HOLD_MS - performance.now())
+    ref.current?.style.setProperty('--skeleton-wait', `${left}ms`)
+    // Past the hold there is nothing to fade in from: the bars are simply there.
+    if (!left) ref.current?.style.setProperty('--skeleton-fade', '0ms')
+  }, [])
+  return ref
+}
+
 /**
  * The first paint. Before the scripts run, the server draws the root route alone, whatever
  * the address. This draws the wait of the layout the address opens instead: the workspace's
@@ -93,25 +118,36 @@ export function ShellPending() {
   return Pending ? <Pending /> : null
 }
 
+/** False where the page is drawn ahead of the browser, true once this browser's scripts run. */
+const useInBrowser = () => useSyncExternalStore(() => () => {}, () => true, () => false)
+
 /**
  * The skeleton of the page being opened. A layout draws it inside its own chrome while the
- * layout itself waits, so the first frame already has the page's shape. Nothing when the
- * page has none.
+ * layout itself waits. Nothing when the page has none, and nothing in the page as it is
+ * drawn ahead of the browser: that drawing is made once, for one address, and is served
+ * for every address, so a page's skeleton in it would be the wrong page's for all but one.
  */
 export function PagePending() {
+  const inBrowser = useInBrowser()
   const router = useRouter()
   const page = useMatches({ select: matches => matches.at(-1)?.routeId })
   const route = page && router.routesById[page]
-  const Page = route && !route.children && route.options.pendingComponent
+  const Page = inBrowser && route && !route.children && route.options.pendingComponent
   return Page ? <Page /> : null
 }
 
-/** What a page shows while its loader runs, when the page has no skeleton of its own. */
+/**
+ * What stands in wherever nothing more particular does. Inside a layout it is a page with
+ * no skeleton of its own: a title and a few lines. Outside one it is the whole window, in
+ * the moment the scripts start, and there it draws the layout's own wait, so the rail and
+ * the panel never drop away between the first paint and the page.
+ */
 export function RoutePending() {
+  const inChrome = useContext(InChrome)
+  if (!inChrome) return <ShellPending />
   return <div aria-busy className="grid gap-7">
-    <Skeleton className="h-11 w-56" />
-    <Skeleton className="h-4 w-96 max-w-full" />
-    <div className="grid gap-3"><Skeleton className="h-24" /><Skeleton className="h-24" /><Skeleton className="h-24" /></div>
+    <div className="flex min-h-9 items-center text-xl leading-7"><Skeleton mask="Collection history" /></div>
+    <div className="grid gap-5">{[72, 56, 64, 40, 60].map((width, i) => <Skeleton key={i} className="h-[11px] rounded-full" style={{ width: `${width}%` }} />)}</div>
   </div>
 }
 

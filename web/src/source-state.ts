@@ -1,6 +1,6 @@
 import type { JobPart, JobState, ListedSource, Stages } from './api'
 import { partOver, stageWord } from './job-state'
-import { number } from './format'
+import { number, plural } from './format'
 
 /**
  * The one thing a source's row says: it is being worked on, it is done, it is waiting on
@@ -45,9 +45,10 @@ export function standing(source: Source, job?: Pick<JobState, 'step' | 'done' | 
   if (fetched > 0 && !live) return { mark: 'blocked', words: blocked ? `Blocked on ${number(blocked)} addresses` : 'Nothing it collected is live' }
 
   if (outcome === 'interrupted') return { mark: 'waiting', words: fetched ? `Interrupted at ${number(fetched)} of ${number(source.resources)}` : 'Interrupted before the first page' }
-  if (outcome === 'partial') return { mark: 'waiting', words: 'The last run finished part of the way' }
+  // A run that finished part of the way is said of every source it covered, whichever of
+  // them fell short. So it decides nothing here: what this source itself lacks does.
   if (!source.resources) return { mark: 'waiting', words: 'Never collected' }
-  if (source.resources > fetched) return { mark: 'waiting', words: `${number(source.resources - fetched)} addresses not collected yet` }
+  if (source.resources > fetched) return { mark: 'waiting', words: `${plural(source.resources - fetched, 'address', 'addresses')} not collected yet` }
 
   const left = behind(source.stages)
   if (left.read) return { mark: 'waiting', words: `Not read yet · ${number(left.read)} waiting` }

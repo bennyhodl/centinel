@@ -589,6 +589,35 @@ export type RunAttempt = {
   sources?: string[]
 }
 
+/**
+ * One stage of a run, as `ops/run.rs` reports it. `summary` is the stage's own line for a
+ * person; `figures` are the same numbers by name; `new` is what it newly did.
+ */
+export type StageRun = {
+  stage: string
+  status: 'ran' | 'skipped' | 'failed'
+  /** Why it was not attempted, when skipped. */
+  reason?: string
+  /** What stopped it, when failed. */
+  error?: string
+  summary: string
+  figures?: Record<string, number>
+  new: number
+  elapsed_secs: number
+}
+
+/** A whole run: acquisition a source at a time, then the stages it does for the corpus as one. */
+export type RunReport = {
+  config?: string
+  sources: Array<{ source: string; kind: SourceKind; target: string; stages: StageRun[]; elapsed_secs: number }>
+  derive: StageRun[]
+  new_documents: number
+  new_chunks: number
+  failed_stages: number
+  elapsed_secs: number
+  dry_run: boolean
+}
+
 export type CollectionHistoryFilters = { source: string; schedule: string; outcome: string; page: number }
 export type CollectionHistoryPage = { attempts: RunAttempt[]; total: number; page: number; page_size: number; running: LaneHolder | null }
 
@@ -855,7 +884,7 @@ export const api = {
     const params = new URLSearchParams({ ...filters, page: String(filters.page) })
     return request<CollectionHistoryPage>(`/workspace/history?${params}`)
   },
-  collectionAttempt: (id: string) => request<{ attempt: RunAttempt & { due_at?: string; report?: unknown } }>(`/workspace/history/${encodeURIComponent(id)}`),
+  collectionAttempt: (id: string) => request<{ attempt: RunAttempt & { due_at?: string; report?: RunReport } }>(`/workspace/history/${encodeURIComponent(id)}`),
   rerunCollection: (id: string) => request<{ run_id: string }>(`/workspace/history/${encodeURIComponent(id)}/rerun`, { method: 'POST' }),
   ingest: (body: { source: string; urls: string[] }) => request<{ id: string }>('/workspace/ingest', { method: 'POST', body: JSON.stringify(body) }),
   sources: () => request<{ sources: ListedSource[]; running: LaneHolder | null }>('/workspace/sources').then(value => withArray(value, 'sources', '/workspace/sources')),

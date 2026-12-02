@@ -123,6 +123,8 @@ export function Sources() {
             <span className="text-muted-foreground tabular-nums">{number(group.rows.length)}</span>
             {group.common && <span className="min-w-0 truncate text-muted-foreground max-sm:hidden">· {group.common}</span>}
             <button type="button" onClick={() => setSelected(new Set([...selected, ...group.rows.map(({ source }) => source.id)]))} className="text-xs text-muted-foreground opacity-0 hover:text-foreground focus-visible:opacity-100 group-hover/head:opacity-100 max-md:opacity-100">Select all</button>
+            {/* What waits on the operator is one press from being run, without ticking each. */}
+            {(group.lane === 'waiting' || group.lane === 'blocked') && <span className="ml-auto"><IconButton size="icon-sm" variant="ghost" label={held ?? (group.rows.length === 1 ? `Run ${group.rows[0].source.id}` : `Run these ${number(group.rows.length)} together`)} disabled={busy} onClick={() => run.mutate({ sources: group.rows.map(({ source }) => source.id) })}><Play /></IconButton></span>}
           </div>
           {group.rows.map(({ source, standing, part }) => <SourceRow key={source.id} source={source} standing={standing} part={part} says={!group.note && standing.words !== group.common && standing.words !== group.label} selected={selected.has(source.id)} onSelect={on => pick(source.id, on)} />)}
         </section>)}
@@ -179,12 +181,14 @@ export function SourcesSkeleton() {
       <div className="flex w-full items-center gap-2 sm:w-auto"><Skeleton className="h-9 min-w-0 flex-1 rounded-md sm:w-60 sm:flex-none" /><Button variant="outline" size="icon" disabled><Microscope /></Button><Button variant="outline" size="icon" disabled><Plus /></Button><Button variant="outline" size="icon" disabled><Download /></Button><Button size="icon" disabled><Play /></Button></div>
     </PageHeader>
     <div aria-busy className="grid grid-cols-1">
-      <div className="flex h-8 items-center text-[13px]"><Skeleton mask="Up to date 12" /></div>
-      {Array.from({ length: 7 }, (_, i) => <div key={i} className="flex h-11 items-center gap-3">
-        <Skeleton className="size-[18px] rounded-[4px]" />
-        <span className="text-sm"><Skeleton mask="hillsborough-transportation" /></span>
+      <div className="flex h-8 items-center gap-2.5 text-[13px]"><Skeleton className="size-4 rounded-full" /><Skeleton mask="Needs you 70" /></div>
+      {Array.from({ length: 14 }, (_, i) => <div key={i} className="flex h-11 items-center gap-3">
+        <Skeleton className="size-[18px] rounded-[5px]" />
+        <span className="text-sm font-medium"><Skeleton mask={['clearwater-meetings', 'belleair', 'hillsborough-transportation', 'gulfport'][i % 4]} /></span>
+        <span className="text-[13px] max-md:hidden"><Skeleton mask={['www.myclearwater.com', 'hcfl.gov', 'planhillsborough.org'][i % 3]} /></span>
         <span className="flex-1" />
-        <span className="text-[13px]"><Skeleton mask="19,330" /></span>
+        <span className="w-20 text-right text-[13px]"><Skeleton mask="19,330" /></span>
+        <span className="w-36 text-right text-xs max-sm:hidden"><Skeleton mask="8:43 AM" /></span>
       </div>)}
     </div>
   </>
@@ -396,8 +400,13 @@ export function SourceSkeleton({ id }: { id?: string }) {
       <div className="flex shrink-0 gap-2"><Button size="icon" disabled><Play /></Button><Button variant="outline" size="icon" disabled><Settings /></Button><Button variant="outline" size="icon" disabled><Ellipsis /></Button></div>
     </PageHeader>
     <div aria-busy className="grid grid-cols-1 gap-9">
-      <div className="grid grid-cols-2 gap-x-8 gap-y-7 lg:grid-cols-4">{STAGE_NAMES.map(label => <div key={label} className="grid content-start gap-1.5"><Skeleton className="h-1 rounded-full" /><span className="mt-1.5 text-xs text-muted-foreground">{label}</span><b className="text-2xl leading-8"><Skeleton mask="20,123" /></b></div>)}</div>
-      <section className="grid"><SectionHead>Recent collections</SectionHead>{Array.from({ length: 3 }, (_, i) => <Skeleton key={i} className="my-2 h-6" />)}</section>
+      <div className="grid grid-cols-2 gap-x-8 gap-y-7 lg:grid-cols-4">{STAGE_NAMES.map(label => <div key={label} className="grid content-start gap-1.5"><Skeleton className="h-1 rounded-full" /><span className="mt-1.5 text-xs text-muted-foreground">{label}</span><b className="text-2xl leading-8"><Skeleton mask="20,123" /></b><span className="text-[13px] leading-5"><Skeleton mask="searchable by keyword" /></span></div>)}</div>
+      <section className="grid"><SectionHead>Recent collections</SectionHead>{Array.from({ length: 5 }, (_, i) => <div key={i} className="grid grid-cols-[16px_minmax(0,1fr)_auto] items-center gap-x-3 py-2.5 text-[13px] sm:grid-cols-[16px_150px_minmax(0,1fr)_auto]">
+        <Skeleton className="size-4 rounded-full" />
+        <span><Skeleton mask="Nov 22, 1:00 AM" /></span>
+        <span className="max-sm:hidden"><Skeleton mask={i % 2 ? 'Nothing new' : 'Added 3,536 documents · 166 gone · 36 errors'} /></span>
+        <span className="text-xs"><Skeleton mask="Manual" /></span>
+      </div>)}</section>
     </div>
   </>
 }

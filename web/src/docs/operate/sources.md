@@ -98,7 +98,8 @@ The **Sources** page does the same, for an administrator signed in to the worksp
 - The list is grouped by where each source stands, what is moving first and then what wants
   something: **Working** while a run works on it, **Stuck**, **Needs you** when something
   waits on you, **Up to date** when everything it collected is read, indexed and embedded,
-  and **Paused**. What most of a group has in common is said once at its head. While a run
+  and **Paused**. What most of a group has in common is said once at its head, and a
+  group that is stuck or waits on you has a run button there for all of it. While a run
   is going, a band above the list says what it is doing and how far along it is, and opens
   the run. A run over several sources is counted in sources, and the list splits the ones it
   covers three ways: **Working**, each with its own stage and count, **Queued** for the

@@ -5,7 +5,7 @@ import { Activity, BookOpen, BookUser, CalendarClock, ChevronsUpDown, CircleDoll
 import { signOut } from '../auth'
 import { queries } from '../queries'
 import { WorkingNow, useJobEvents } from '../jobs'
-import { ActivityBar, PagePending } from '../feedback'
+import { ActivityBar, InChrome, PagePending, useHeldBack } from '../feedback'
 import { number } from '../format'
 import { useTheme } from '../theme'
 import { handle, Portrait } from '../ui'
@@ -116,15 +116,6 @@ function Shell({ account }: { account: Account }) {
 const railLeftOpen = () => !document.cookie.split('; ').includes('sidebar_state=false')
 
 /**
- * The workspace's chrome: the rail, and the panel a page sits in. The shell fills it once
- * the account is read; until then its skeleton does, so nothing moves when the account lands.
- *
- * The panel owns every page's measure, so pages line up with each other: a wide column for
- * lists and tables, a narrow one for forms and reading, and for a canvas the whole panel.
- * A route asks for the last two with `staticData.layout`. `--panel-h` is the panel's
- * height and `--page-y` its vertical padding, for a page that must fit one screen.
- */
-/**
  * `/` puts the caret in the page's first field: the search box on Search, the find box on
  * Sources, the name box on Rolodex. Typing a slash into a field, or with a dialog open,
  * is left alone.
@@ -145,13 +136,23 @@ function useSlashToFind() {
   }, [])
 }
 
-function Frame({ nav, footer, children }: { nav?: ReactNode; footer: ReactNode; children: ReactNode }) {
+/**
+ * The workspace's chrome: the rail, and the panel a page sits in. The shell fills it once
+ * the account is read; until then its skeleton does, so nothing moves when the account lands.
+ *
+ * The panel owns every page's measure, so pages line up with each other: a wide column for
+ * lists and tables, a narrow one for forms and reading, and for a canvas the whole panel.
+ * A route asks for the last two with `staticData.layout`. `--panel-h` is the panel's
+ * height and `--page-y` its vertical padding, for a page that must fit one screen.
+ */
+function Frame({ nav, footer, waiting, children }: { nav?: ReactNode; footer: ReactNode; /** The account is still being read: what is drawn is a stand-in. */ waiting?: boolean; children: ReactNode }) {
   const layout = useMatches({ select: matches => matches.map(match => match.staticData.layout).filter(Boolean).at(-1) })
   // The first paint is drawn at build time, with the rail open. What this browser chose lands before it shows.
   const [open, setOpen] = useState(true)
   useLayoutEffect(() => setOpen(railLeftOpen()), [])
   useSlashToFind()
-  return <SidebarProvider open={open} onOpenChange={setOpen} className="bg-ground" style={{ '--sidebar-width': '14.5rem' } as CSSProperties}>
+  const held = useHeldBack<HTMLDivElement>()
+  return <InChrome value><SidebarProvider ref={held} open={open} onOpenChange={setOpen} data-waiting={waiting || undefined} className="bg-ground" style={{ '--sidebar-width': '14.5rem' } as CSSProperties}>
     <Sidebar variant="inset" collapsible="icon">
       <SidebarHeader className="px-2 pt-3 pb-1">
         <div className="flex h-9 items-center gap-2.5 pl-1.5 group-data-[collapsible=icon]:h-auto group-data-[collapsible=icon]:flex-col group-data-[collapsible=icon]:gap-2 group-data-[collapsible=icon]:pl-0">
@@ -174,7 +175,7 @@ function Frame({ nav, footer, children }: { nav?: ReactNode; footer: ReactNode; 
         ? <div className="relative h-(--panel-h) overflow-hidden [view-transition-name:page] md:rounded-[inherit]">{children}</div>
         : <div className={`mx-auto w-full min-w-0 px-(--page-x) py-(--page-y) [view-transition-name:page] ${layout === 'narrow' ? 'max-w-[820px]' : 'max-w-[1200px]'}`}>{children}</div>}
     </SidebarInset>
-  </SidebarProvider>
+  </SidebarProvider></InChrome>
 }
 
 /** On a phone the rail is a sheet over the page. Going somewhere puts it away. */
@@ -189,8 +190,21 @@ function CloseOnNavigate() {
  * While the account is read: the chrome, an empty rail (the account decides its links), a
  * blank where the account sits, and the skeleton of the page being opened, if it has one.
  */
+/** The rail's destinations as they will stand, by name: the bars are as long as the words, so nothing moves when they land. */
+const RAIL: Array<{ label?: string; items: string[] }> = [
+  { items: ['Search', 'Graph', 'Rolodex'] },
+  { label: 'Collect', items: ['Sources', 'Schedules', 'History'] },
+  { label: 'Classify', items: ['Classifiers', 'Runs', 'Review'] },
+  { label: 'System', items: ['Health', 'Spend', 'Agents'] },
+]
+
 function WorkspacePending() {
-  return <Frame footer={<SidebarMenu><SidebarMenuItem>
+  return <Frame waiting nav={RAIL.map(group => <SidebarGroup key={group.items[0]} className="px-2 py-1.5">
+    {group.label && <SidebarGroupLabel className="h-7 px-2 text-[11px] font-medium"><Skeleton mask={group.label} /></SidebarGroupLabel>}
+    <SidebarMenu className="gap-px">{group.items.map(item => <SidebarMenuItem key={item}>
+      <SidebarMenuButton disabled tooltip={item} className="h-8 gap-2.5 text-[13px] font-medium disabled:opacity-100"><Skeleton className="size-4 shrink-0 rounded-[5px]" /><span><Skeleton mask={item} /></span></SidebarMenuButton>
+    </SidebarMenuItem>)}</SidebarMenu>
+  </SidebarGroup>)} footer={<SidebarMenu><SidebarMenuItem>
     <SidebarMenuButton disabled tooltip="Account" className="h-9 disabled:opacity-100">
       <Skeleton className="size-6 shrink-0 rounded-full" />
       <span className="truncate text-[13px] font-medium"><Skeleton mask="Archive reader" /></span>

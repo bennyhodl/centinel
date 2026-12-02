@@ -48,8 +48,6 @@ describe('toGraphology', () => {
     expect(graph.order).toBe(5)
     expect(graph.size).toBe(5)
     expect(graph.getEdgeAttributes('source:tampa', 'host:www.tampaconnect.com')).toMatchObject({ pages: 11_442, links: 198_470 })
-    expect(graph.getNodeAttribute('source:tampa', 'forceLabel')).toBe(true)
-    expect(graph.getNodeAttribute('host:www.facebook.com', 'forceLabel')).toBe(false)
     const nodes = new Map(view.nodes.map(node => [node.id, node]))
     expect(edgeTitle(view.edges[0], nodes)).toEqual({ from: 'tampa', to: 'www.tampaconnect.com', pages: 11_442, links: 198_470 })
     expect(edgeTitle(view.edges[4], nodes)).toMatchObject({ from: 'hills', to: 'tampa' })

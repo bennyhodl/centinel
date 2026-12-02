@@ -8,6 +8,7 @@ import { plural, sourcesPhrase } from './format'
 import { SourceChecklist } from './picker'
 import { Empty, ErrorBox, IconButton, PageHeader, Segmented, Spinner } from './ui'
 import { Button } from './components/ui/button'
+import { Skeleton } from './components/ui/skeleton'
 import { Input } from './components/ui/input'
 import { Dialog, DialogBody, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from './components/ui/dialog'
 import { Field, FieldDescription, FieldGroup, FieldLabel } from './components/ui/field'
@@ -15,12 +16,15 @@ import { Field, FieldDescription, FieldGroup, FieldLabel } from './components/ui
 const empty: ScheduleDefinition = { id: '', cron: '0 3 * * *', tz: null, sources: [], enabled: true }
 const fireTime = (time: string, zone: string) => new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short', timeZone: zone === 'local' ? undefined : zone }).format(new Date(time))
 
+/** What the page is for, said behind the mark beside its title. */
+const HINT = 'When collection runs on its own, and which sources each run covers.'
+
 export function Schedules() {
   const { data } = useSuspenseQuery(queries.schedules())
   const [editing, setEditing] = useState<ScheduleDefinition | null>(null)
   const [creating, setCreating] = useState(false)
   return <>
-    <PageHeader title="Schedules" detail={plural(data.schedules.length, 'schedule')} hint="When collection runs on its own, and which sources each run covers.">
+    <PageHeader title="Schedules" detail={plural(data.schedules.length, 'schedule')} hint={HINT}>
       <IconButton label="Add a schedule" onClick={() => { setCreating(true); setEditing(empty) }}><Plus /></IconButton>
     </PageHeader>
     <div className="grid grid-cols-1 gap-4">
@@ -69,6 +73,22 @@ function Schedule({ row, laneHeld, automatic, onEdit }: { row: ScheduleRow; lane
     {status.problem && <p className="px-4 py-3 text-[13px] text-destructive">{status.problem}</p>}
     {error && <div className="px-4"><ErrorBox error={error} /></div>}
   </article>
+}
+
+/** Schedules before they arrive: the real header, and one schedule's card masked. */
+export function SchedulesSkeleton() {
+  return <div aria-busy>
+    <PageHeader title="Schedules" detail=" " hint={HINT}><Button size="icon" disabled><Plus /></Button></PageHeader>
+    <article className="rounded-xl bg-muted/50">
+      <div className="flex min-h-13 items-center gap-3 px-4 py-2"><span className="text-sm font-semibold"><Skeleton mask="weekly-pull" /></span><span className="text-xs"><Skeleton mask="Active" /></span></div>
+      <dl className="grid grid-cols-[72px_minmax(0,1fr)] gap-x-4 gap-y-2.5 px-4 pt-1 pb-4 text-[13px] [&_dt]:text-muted-foreground">
+        <dt>When</dt><dd><Skeleton mask="0 6 * * 0 Etc/UTC" /></dd>
+        <dt>Sources</dt><dd><Skeleton mask="Every enabled source" /></dd>
+        <dt>Next</dt><dd><Skeleton mask="Dec 6, 2026, 6:00 AM   Dec 13, 2026, 6:00 AM" /></dd>
+        <dt>Last</dt><dd><Skeleton mask="ok · Nov 29, 2026, 6:00 AM" /></dd>
+      </dl>
+    </article>
+  </div>
 }
 
 function ScheduleEditor({ definition, creating, automatic, onClose }: { definition: ScheduleDefinition; creating: boolean; automatic: boolean; onClose: () => void }) {

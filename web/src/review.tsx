@@ -1,3 +1,4 @@
+import { Check } from 'lucide-react'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
@@ -168,13 +169,21 @@ function Verdict({ question, candidate, answer, model, agreement, active, onPick
     </div>
     <div className="h-1 rounded-full bg-track"><div className={`h-full rounded-full ${doubt ? 'bg-flame' : 'bg-foreground'}`} style={{ width: `${(shown ?? 0) * 100}%` }} /></div>
     {isChoice(question)
-      ? <div className="flex flex-wrap gap-1.5">{(question.options || []).map(option => {
+      ? <div className="-mx-2 grid">{(question.options || []).map(option => {
           const p = candidate.classifications[`${question.id}:${option.id}`]
-          return <Choice key={option.id} on={answer === option.id} onClick={() => onAnswer(option.id)} title={option.description}>{option.id}{p != null && ` ${odds(p)}`}</Choice>
+          const on = answer === option.id
+          return <button type="button" key={option.id} aria-pressed={on} title={option.description} onClick={() => onAnswer(option.id)} className={`flex h-7 min-w-0 items-center gap-2 rounded-md px-2 text-left text-[13px] transition-colors duration-(--motion-micro) ${on ? 'bg-muted font-medium' : 'text-ink-soft hover:bg-hover'}`}>
+            <span className="grid size-3.5 shrink-0 place-items-center">{on && <Check className="size-3.5" strokeWidth={2.5} />}</span>
+            <span className="min-w-0 flex-1 truncate">{option.id}</span>
+            {p != null && <>
+              <span className="block h-1 w-10 shrink-0 overflow-hidden rounded-full bg-track"><i className={`block h-full rounded-full ${option.id === top && doubt ? 'bg-flame' : 'bg-foreground/55'}`} style={{ width: `${p * 100}%` }} /></span>
+              <span className="w-7 shrink-0 text-right font-mono text-xs font-normal text-muted-foreground">{odds(p)}</span>
+            </>}
+          </button>
         })}</div>
-      : <div className="grid grid-cols-2 gap-1.5">
-          <Choice wide on={answer === true} onClick={() => onAnswer(true)}>Yes{active && <Key>Y</Key>}</Choice>
-          <Choice wide on={answer === false} onClick={() => onAnswer(false)}>No{active && <Key>N</Key>}</Choice>
+      : <div className="grid grid-cols-2 gap-0.5 rounded-lg bg-muted p-0.5">
+          <Choice on={answer === true} onClick={() => onAnswer(true)}>Yes{active && <Key>Y</Key>}</Choice>
+          <Choice on={answer === false} onClick={() => onAnswer(false)}>No{active && <Key>N</Key>}</Choice>
         </div>}
     {disagree ? <p className="text-xs font-medium text-flame-ink">You disagree with the model.</p>
       : agreement?.compared && agreement.agreement != null ? <p className="text-xs text-muted-foreground">You agreed with it {number(Math.round(agreement.agreement * agreement.compared))} of {plural(agreement.compared, 'time')}.</p>
@@ -182,10 +191,10 @@ function Verdict({ question, candidate, answer, model, agreement, active, onPick
   </section>
 }
 
-/** An answer to press: inked when it is the one on the card. */
-function Choice({ on, wide, title, onClick, children }: { on: boolean; wide?: boolean; title?: string; onClick: () => void; children: ReactNode }) {
-  return <button type="button" aria-pressed={on} title={title} onClick={onClick}
-    className={`inline-flex items-center justify-center gap-1.5 transition-colors duration-(--motion-micro) ${wide ? 'h-8 rounded-md text-[13px] font-medium' : 'h-6 rounded-sm px-2 text-xs'} ${on ? 'bg-primary font-medium text-primary-foreground' : 'text-ink-soft shadow-[inset_0_0_0_1px_var(--input)] hover:bg-hover'}`}>
+/** Yes or no, as one of two halves of a track: the one on the card is lifted off it. */
+function Choice({ on, onClick, children }: { on: boolean; onClick: () => void; children: ReactNode }) {
+  return <button type="button" aria-pressed={on} onClick={onClick}
+    className={`inline-flex h-8 items-center justify-center gap-1.5 rounded-md text-[13px] transition-colors duration-(--motion-micro) ${on ? 'bg-background font-medium text-foreground shadow-xs' : 'text-muted-foreground hover:text-foreground'}`}>
     {children}
   </button>
 }
@@ -234,11 +243,16 @@ export function ReviewSkeleton() {
           <Skeleton mask="Community Foundation Tampa Bay Speaker Series" className="text-lg font-semibold" />
           <Skeleton mask="cftampabay · /events/outstanding-speaker-series · HTML · 6.7k chars · 470278a" className="text-xs" />
         </div>
-        {Array.from({ length: 8 }, (_, i) => <Skeleton key={i} className="h-4" />)}
+        {/* Paragraphs of the reading face: a few full lines and a short last one. */}
+        {[4, 6, 3].map((lines, p) => <div key={p} className="grid max-w-[72ch] gap-[15px] pb-3">{Array.from({ length: lines }, (_, i) => <Skeleton key={i} className={`h-[11px] rounded-full ${i === lines - 1 ? 'w-2/5' : 'w-full'}`} />)}</div>)}
       </div>
       <div className="grid content-start">
         <SectionHead>Model vs you</SectionHead>
-        {Array.from({ length: 3 }, (_, i) => <div key={i} className="grid gap-2.5 py-4"><Skeleton className="h-4 w-40" /><Skeleton className="h-1.5" /><Skeleton className="h-8" /></div>)}
+        {['Poor extraction', 'Navigation shell', 'Civic engagement'].map(name => <div key={name} className="grid gap-2.5 py-4">
+          <div className="flex items-baseline justify-between text-sm font-medium"><Skeleton mask={name} /><span className="font-mono text-xs font-normal"><Skeleton mask=".14 · no" /></span></div>
+          <Skeleton className="h-1 rounded-full" />
+          <Skeleton className="h-9 rounded-lg" />
+        </div>)}
       </div>
     </div>
   </div>
