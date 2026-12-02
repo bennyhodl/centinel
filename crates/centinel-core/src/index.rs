@@ -1460,14 +1460,20 @@ mod tests {
             idx.insert(&tiny, &placement("tampa", resource, &derived))
                 .unwrap();
         }
+        // The ordinal a row is stored at is the chunk's, not the placement's.
         idx.insert(
-            &tiny,
-            &Placement {
+            &Chunk {
                 ordinal: 1,
-                ..placement("tampa", "https://example.gov/short-too", &derived)
+                ..tiny.clone()
             },
+            &placement("tampa", "https://example.gov/short-too", &derived),
         )
         .unwrap();
+        assert_eq!(
+            idx.stats().unwrap().placements,
+            43,
+            "three rows for the short passage"
+        );
 
         let mut placed = 0;
         let mut ordered = 0;
