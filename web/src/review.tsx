@@ -210,15 +210,15 @@ function Agreement({ evaluation }: { evaluation: Evaluation }) {
   const percent = (value?: number | null) => value == null ? '—' : `${Math.round(value * 100)}%`
   return <Dialog>
     <DialogTrigger asChild><Button variant="outline" size="sm">Agreement · {plural(evaluation.reviews, 'review')}</Button></DialogTrigger>
-    <DialogContent className="flex max-h-[85vh] flex-col gap-0 p-0 sm:max-w-3xl">
-      <DialogHeader className="px-6 pt-6 pb-4">
+    <DialogContent className="sm:max-w-3xl">
+      <DialogHeader className="pb-3">
         <DialogTitle>Agreement</DialogTitle>
         <DialogDescription>{number(evaluation.reviews)} reviews of {number(evaluation.documents)} documents. `centinel evaluate` has the detail.</DialogDescription>
       </DialogHeader>
-      <div className="overflow-auto px-2"><Table className="[&_b]:block [&_b]:font-mono [&_b]:text-xs"><TableHeader><TableRow><TableHead>Question</TableHead><TableHead>Compared</TableHead><TableHead>Agree</TableHead><TableHead>Threshold</TableHead><TableHead>Would agree most at</TableHead><TableHead>Precision</TableHead><TableHead>Recall</TableHead></TableRow></TableHeader><TableBody>
+      <div className="min-h-0 flex-1 overflow-auto px-4 pb-4"><Table className="[&_b]:block [&_b]:font-mono [&_b]:text-xs"><TableHeader><TableRow><TableHead>Question</TableHead><TableHead>Compared</TableHead><TableHead>Agree</TableHead><TableHead>Threshold</TableHead><TableHead>Would agree most at</TableHead><TableHead>Precision</TableHead><TableHead>Recall</TableHead></TableRow></TableHeader><TableBody>
         {evaluation.questions.map(question => <TableRow key={question.id}><TableCell><b>{question.id}</b><small className="text-muted-foreground">{question.kind}</small></TableCell><TableCell>{question.compared ? number(question.compared) : '—'}</TableCell><TableCell>{percent(question.agreement)}</TableCell><TableCell>{question.threshold.toFixed(2)}</TableCell><TableCell>{question.suggested_threshold == null ? '—' : question.suggested_threshold.toFixed(2)}</TableCell><TableCell>{percent(question.precision)}</TableCell><TableCell>{percent(question.recall)}</TableCell></TableRow>)}
       </TableBody></Table></div>
-      {Object.keys(evaluation.proposed).length > 0 && <p className="border-t px-6 py-3 text-xs text-muted-foreground">Proposed tags: {Object.entries(evaluation.proposed).sort((a, b) => b[1] - a[1]).map(([name, count]) => `${name} ×${count}`).join(' · ')}</p>}
+      {Object.keys(evaluation.proposed).length > 0 && <p className="bg-muted/45 px-6 py-3 text-xs text-muted-foreground">Proposed tags: {Object.entries(evaluation.proposed).sort((a, b) => b[1] - a[1]).map(([name, count]) => `${name} ×${count}`).join(' · ')}</p>}
     </DialogContent>
   </Dialog>
 }

@@ -3,7 +3,7 @@ import { Link } from '@tanstack/react-router'
 import { useMutation, useQuery } from '@tanstack/react-query'
 import { ChevronLeft, Square } from 'lucide-react'
 import { api, type JobEvent, type JobItem, type JobPart, type JobState, type RunResult } from './api'
-import { activeParts, jobName, jobScope, jobTitle, outcomeWord, partOver, partStage, succeeded } from './job-state'
+import { inParts, jobName, jobProgress, jobScope, jobTitle, outcomeWord, partOver, partStage, partStarted, succeeded } from './job-state'
 import { clock, number, percent, seconds, tail } from './format'
 import { SourceIcon } from './host-icon'
 import { answerSummary } from './policy'
@@ -15,7 +15,6 @@ import { Button } from '@/components/ui/button'
 type Counted = Pick<JobState, 'done' | 'total'>
 
 const count = (job: Counted) => job.total ? `${number(job.done ?? 0)} / ${number(job.total)}` : ''
-const apart = (job: JobState) => !job.step && !job.outcome && activeParts(job).length > 0
 const verdictTone: Record<JobItem['verdict'], string> = { ok: 'text-[#8FB58A]', warn: 'text-[#E8A65A]', missing: 'text-[#E8A65A]', fail: 'text-[#E57D6E]' }
 
 /**
@@ -46,7 +45,9 @@ export function JobPage({ id }: { id: string }) {
   useLayoutEffect(() => {
     if (log.current && following) log.current.scrollTop = log.current.scrollHeight
   }, [following, latest, detail.dataUpdatedAt])
-  const whole = job && !apart(job)
+  // A run walking several sources is counted in sources; anything else in its own work.
+  const at = job && jobProgress(job)
+  const bySource = Boolean(job && inParts(job))
   const back = <button type="button" onClick={() => history.back()} className="inline-flex items-center gap-1 hover:text-foreground"><ChevronLeft className="size-3.5" />Back</button>
 
   if (!job) return <>
@@ -68,11 +69,11 @@ export function JobPage({ id }: { id: string }) {
     {job.error && <p className="mb-5 text-sm text-destructive">{job.error}</p>}
     <div className="grid min-h-0 flex-1 grid-cols-1 gap-8 lg:grid-cols-[minmax(0,380px)_minmax(0,1fr)]">
       <div className="grid min-h-0 content-start gap-7 lg:overflow-y-auto lg:pr-1">
-        {whole && <div className="grid gap-2">
-          <div className="flex items-baseline justify-between gap-3"><b className="text-3xl leading-9 font-semibold tracking-[-0.02em] tabular-nums">{percent(job.done, job.total) || (job.outcome ? '100%' : '—')}</b><span className="truncate text-xs text-muted-foreground">{job.message}</span></div>
-          <Bar job={job} />
-          {job.total != null && <span className="text-[13px] text-muted-foreground tabular-nums">{number(job.done ?? 0)} of {number(job.total)}</span>}
-        </div>}
+        <div className="grid gap-2">
+          <div className="flex items-baseline justify-between gap-3"><b className="text-3xl leading-9 font-semibold tracking-[-0.02em] tabular-nums">{percent(at?.done, at?.total) || (job.outcome ? '100%' : '—')}</b><span className="truncate text-xs text-muted-foreground">{bySource ? '' : job.message}</span></div>
+          <Bar job={{ ...at, outcome: job.outcome }} />
+          {at && <span className="text-[13px] text-muted-foreground tabular-nums">{bySource ? `${number(parts.filter(partOver).length)} of ${number(parts.length)} sources done` : `${number(at.done)} of ${number(at.total)}`}</span>}
+        </div>
         <div className="flex flex-wrap gap-x-6 gap-y-3">
           {totals
             ? <>
@@ -109,7 +110,7 @@ export function JobPage({ id }: { id: string }) {
  * asked for. Picking a source shows its lines of the log alone.
  */
 function Parts({ parts, only, onOnly }: { parts: JobPart[]; only?: string; onOnly: (name?: string) => void }) {
-  const active = parts.filter(part => part.step !== undefined && !partOver(part))
+  const active = parts.filter(partStarted)
   const failed = parts.filter(part => part.failed > 0)
   const [show, setShow] = useState<'active' | 'failed' | 'all'>()
   // Until the reader chooses: the sources under way, else the ones that failed, else none of them.

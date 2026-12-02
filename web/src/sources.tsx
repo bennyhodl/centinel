@@ -1,17 +1,17 @@
 import { useMemo, useState, type ReactNode } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Link, useNavigate } from '@tanstack/react-router'
-import { ChevronRight, CircleCheck, CirclePlay, Download, Ellipsis, ListChecks, Microscope, Pause, Play, Plus, ScrollText, Search, Settings, Trash2, Undo2, X } from 'lucide-react'
+import { ChevronRight, CircleCheck, CircleDashed, CirclePlay, Download, Ellipsis, ListChecks, Microscope, Pause, Play, Plus, ScrollText, Search, Settings, Trash2, Undo2, X } from 'lucide-react'
 import { api, type JobPart, type JobState, type LaneHolder, type ListedSource, type NewSource, type SourceDetail, type SourceStage } from './api'
 import { AttemptRow } from './attempts'
 import { AddSource } from './add-source'
 import { SourceSettings } from './source-settings'
 import { InvestigateDialog, useInvestigate } from './investigate'
 import { queries } from './queries'
-import { Bar, useJobs, useOpenJob } from './jobs'
+import { Bar, RunBand, useJobs, useOpenJob } from './jobs'
 import { StopJobButton as StopButton } from './job'
-import { activeJobs, activeParts, jobScope, jobTitle, partStage } from './job-state'
-import { moment, number, percent, plural, sourcesPhrase, tail } from './format'
+import { activeJobs, inParts, jobProgress, jobTitle, partOver, partStage, partStarted, stageOf, stageWord } from './job-state'
+import { moment, number, plural, sourcesPhrase, tail } from './format'
 import { SourceIcon } from './host-icon'
 import { behind, needsYou, runAction, standing, type Mark, type Standing } from './source-state'
 import { BackToSources, Empty, ErrorBox, IconButton, LIST_ROW, PageHeader, Pulse, SectionHead, Spinner, When } from './ui'
@@ -49,7 +49,14 @@ export function Sources() {
 
   const { rows, removed, waiting, enabled, totalCollected } = useMemo(() => {
     const all = data?.sources ?? []
-    const rows = all.filter(source => !source.removed).map(source => ({ source, standing: standing(source, job) }))
+    // While a run walks its sources one by one, each row it covers knows its own part of it.
+    const parts = new Map(job && inParts(job) ? job.parts!.map(part => [part.name, part]) : [])
+    const rows = all.filter(source => !source.removed).map(source => {
+      const here = standing(source, job)
+      const part = here.mark === 'working' ? parts.get(source.id) : undefined
+      const lane: Lane = !part || partStarted(part) ? here.mark : partOver(part) ? 'collected' : 'queued'
+      return { source, standing: here, part, lane }
+    })
     const removed = all.filter(source => source.removed)
     const waiting = rows.filter(row => needsYou(row.standing))
     const enabled = rows.filter(({ source }) => source.enabled).map(({ source }) => source.id)
@@ -79,7 +86,10 @@ export function Sources() {
 
   // What most of a group has in common is said once, at its head. A row says only what sets it apart.
   const groups = GROUPS.map(group => {
-    const rows = shown.filter(row => row.standing.mark === group.mark)
+    const rows = shown.filter(row => row.lane === group.lane)
+    if (group.note) return { ...group, rows, common: group.note }
+    // Sources a run has in hand each say their own stage and count.
+    if (rows.some(row => row.part)) return { ...group, rows, common: '' }
     const said = new Map<string, number>()
     for (const { standing } of rows) said.set(standing.words, (said.get(standing.words) ?? 0) + 1)
     const [common, count] = [...said].sort((a, b) => b[1] - a[1])[0] ?? ['', 0]
@@ -103,18 +113,18 @@ export function Sources() {
       </div>
     </PageHeader>
     <div className="grid grid-cols-1 gap-7">
-      {job ? <WorkingNow job={job} /> : lane && <LaneBanner holder={lane} />}
+      {job ? <ListRun job={job} /> : lane && <LaneBanner holder={lane} />}
       {[error, run.error, each.error].map((error, i) => error && <ErrorBox key={i} error={error} />)}
       <div className="grid grid-cols-1 gap-6">
-        {groups.map(group => <section key={group.mark} className="grid grid-cols-1">
+        {groups.map(group => <section key={group.lane} className="grid grid-cols-1">
           <div className="group/head flex h-8 items-center gap-2.5 text-[13px]">
-            <StandingMark mark={group.mark} />
+            <StandingMark mark={group.lane} />
             <h2 className="font-medium">{group.label}</h2>
             <span className="text-muted-foreground tabular-nums">{number(group.rows.length)}</span>
             {group.common && <span className="min-w-0 truncate text-muted-foreground max-sm:hidden">· {group.common}</span>}
             <button type="button" onClick={() => setSelected(new Set([...selected, ...group.rows.map(({ source }) => source.id)]))} className="text-xs text-muted-foreground opacity-0 hover:text-foreground focus-visible:opacity-100 group-hover/head:opacity-100 max-md:opacity-100">Select all</button>
           </div>
-          {group.rows.map(({ source, standing }) => <SourceRow key={source.id} source={source} standing={standing} says={standing.words !== group.common && standing.words !== group.label} selected={selected.has(source.id)} onSelect={on => pick(source.id, on)} />)}
+          {group.rows.map(({ source, standing, part }) => <SourceRow key={source.id} source={source} standing={standing} part={part} says={!group.note && standing.words !== group.common && standing.words !== group.label} selected={selected.has(source.id)} onSelect={on => pick(source.id, on)} />)}
         </section>)}
         {data && !rows.length && <Empty>No sources yet. Investigate an address, then add it.</Empty>}
         {data && rows.length > 0 && !shown.length && <p className="py-6 text-sm text-muted-foreground">No source matches.</p>}
@@ -145,13 +155,22 @@ export function Sources() {
   </>
 }
 
-/** The list is grouped by where each source stands, the ones that want something first. */
-const GROUPS: Array<{ mark: Mark; label: string }> = [
-  { mark: 'working', label: 'Working' },
-  { mark: 'blocked', label: 'Stuck' },
-  { mark: 'waiting', label: 'Needs you' },
-  { mark: 'done', label: 'Up to date' },
-  { mark: 'paused', label: 'Paused' },
+/**
+ * Where a row sits in the list: its standing, and for a source a run has yet to reach or
+ * has already collected, that. A run over eighty sources is three short lists, not eighty
+ * rows that each say they are working.
+ */
+type Lane = Mark | 'queued' | 'collected'
+
+/** The list is grouped by where each source stands: what is moving first, then what wants something. `note` is said once for the whole group. */
+const GROUPS: Array<{ lane: Lane; label: string; note?: string }> = [
+  { lane: 'working', label: 'Working' },
+  { lane: 'queued', label: 'Queued', note: 'Next in this run' },
+  { lane: 'collected', label: 'Collected', note: 'Read, indexed and embedded once the rest are in' },
+  { lane: 'blocked', label: 'Stuck' },
+  { lane: 'waiting', label: 'Needs you' },
+  { lane: 'done', label: 'Up to date' },
+  { lane: 'paused', label: 'Paused' },
 ]
 
 export function SourcesSkeleton() {
@@ -176,7 +195,9 @@ export function SourcesSkeleton() {
  * group's, how many documents it holds and when it was last collected. The row is a link to the
  * source's page; its tick sits above the link, so ticking it does not navigate.
  */
-function SourceRow({ source, standing, says, selected, onSelect }: { source: ListedSource; standing: Standing; /** Whether its standing says more than its group's head already does. */ says: boolean; selected: boolean; onSelect: (on: boolean) => void }) {
+function SourceRow({ source, standing, part, says, selected, onSelect }: { source: ListedSource; standing: Standing; /** Its part of the run walking it, when that run walks several. */ part?: JobPart; /** Whether its standing says more than its group's head already does. */ says: boolean; selected: boolean; onSelect: (on: boolean) => void }) {
+  // A source the run has in hand shows how far through it is where its totals would be.
+  const live = part && partStarted(part) ? part : undefined
   return <div className={`group relative flex h-11 items-center gap-3 ${LIST_ROW} ${selected ? 'bg-muted' : ''}`}>
     <span className="relative grid size-[18px] shrink-0 place-items-center">
       <SourceIcon source={source.id} size={18} className={`transition-opacity group-hover:opacity-0 max-md:group-hover:opacity-100 ${selected ? 'opacity-0' : ''}`} />
@@ -185,16 +206,26 @@ function SourceRow({ source, standing, says, selected, onSelect }: { source: Lis
     <Link to="/sources/$id" params={{ id: source.id }} className={`max-w-[60%] shrink-0 truncate text-sm font-medium after:absolute after:inset-0 ${source.enabled ? '' : 'text-muted-foreground'}`}>{source.id}</Link>
     <span className="min-w-0 truncate text-[13px] text-muted-foreground max-md:hidden">{hostOf(source.target)}</span>
     <span className="flex-1" />
-    {says && <span className={`min-w-0 shrink truncate text-xs max-lg:hidden ${standing.mark === 'working' ? 'text-flame-ink' : standing.mark === 'blocked' ? 'text-destructive' : 'text-muted-foreground'}`} title={standing.words}>{standing.words}</span>}
-    <span className="w-20 shrink-0 text-right text-[13px] tabular-nums">{source.stages.collected ? number(source.stages.collected) : <span className="text-muted-foreground">—</span>}</span>
-    <span className="w-36 shrink-0 text-right text-xs text-muted-foreground max-sm:hidden">{source.last_run ? <When at={source.last_run.started_at} /> : 'never'}</span>
+    {live
+      ? <>
+        <span className="shrink-0 text-xs text-flame-ink">{partStage(live)}</span>
+        <span className="w-28 shrink-0 max-sm:hidden"><Bar job={live} thin /></span>
+        <span className="w-28 shrink-0 text-right text-xs tabular-nums text-muted-foreground max-sm:w-auto">{live.total ? `${number(live.done ?? 0)} / ${number(live.total)}` : ''}</span>
+      </>
+      : <>
+        {says && <span className={`min-w-0 shrink truncate text-xs max-lg:hidden ${standing.mark === 'working' ? 'text-flame-ink' : standing.mark === 'blocked' ? 'text-destructive' : 'text-muted-foreground'}`} title={standing.words}>{standing.words}{standing.count ? ` · ${standing.count}` : ''}</span>}
+        <span className="w-20 shrink-0 text-right text-[13px] tabular-nums">{source.stages.collected ? number(source.stages.collected) : <span className="text-muted-foreground">—</span>}</span>
+        <span className="w-36 shrink-0 text-right text-xs text-muted-foreground max-sm:hidden">{source.last_run ? <When at={source.last_run.started_at} /> : 'never'}</span>
+      </>}
   </div>
 }
 
 /** The mark a source's standing wears: a turning ring while it works, a check when it is done, a dot when it waits, is stuck or is paused. */
-function StandingMark({ mark }: { mark: Mark }) {
+function StandingMark({ mark }: { mark: Lane }) {
   return {
     working: <span className="grid size-4 shrink-0 place-items-center text-flame"><Spinner /></span>,
+    queued: <CircleDashed className="size-4 shrink-0 text-muted-foreground" aria-hidden />,
+    collected: <CircleCheck className="size-4 shrink-0 text-muted-foreground" aria-hidden />,
     done: <CircleCheck className="size-4 shrink-0 text-moss" aria-hidden />,
     waiting: <span className="grid size-4 shrink-0 place-items-center"><span className="size-2 rounded-full bg-flame" /></span>,
     blocked: <span className="grid size-4 shrink-0 place-items-center"><span className="size-2 rounded-full bg-destructive" /></span>,
@@ -215,41 +246,17 @@ function StandingLine({ standing }: { standing: Standing }) {
 /** An address without its scheme or trailing slash: `www.tampa.gov`, `www.youtube.com/@CityofTampa`. */
 const hostOf = (target: string) => target.replace(/^https?:\/\//, '').replace(/\/$/, '')
 
-/** How many sources the strip above the list draws a card for. */
-const CARDS = 5
-
 /**
- * The run under way. While it collects, a card a source: what each is doing, how far
- * through, and the address it has in hand. After collection the run reads, indexes and
- * embeds for every source at once, and that is one line. A click opens the run's page.
+ * The run under way, above the list: what it is doing and how far along, as one band. A
+ * run walking several sources is counted in sources; the stages it does for all of them
+ * at once count their own work. Which source is at which point is the list's to say.
  */
-function WorkingNow({ job }: { job: JobState }) {
-  const open = useOpenJob()
-  // The sources being collected right now, a handful at most: the run's own page has every one.
-  const started = !job.step ? activeParts(job).filter(part => part.step !== undefined) : []
-  const parts = started.slice(0, CARDS)
-  return <section className="grid gap-2">
-    <div className="flex items-center gap-2 text-xs">
-      <span className="text-flame"><Pulse /></span>
-      <span className="font-medium text-flame-ink">Working now</span>
-      <span className="min-w-0 flex-1 truncate text-muted-foreground" title={job.label}>{jobScope(job)}</span>
-    </div>
-    {parts.length || started.length
-      ? <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
-        {parts.map(part => <button key={part.name} type="button" onClick={() => open(job.id)} className="grid min-w-0 content-start gap-2 rounded-lg border bg-card p-3 text-left hover:bg-hover">
-          <span className="flex min-w-0 items-center gap-2 text-sm font-medium"><SourceIcon source={part.name} size={18} /><span className="truncate">{part.name}</span><span className="shrink-0 text-xs font-normal text-flame-ink">{partStage(part)}</span><span className="flex-1" /><span className="shrink-0 font-mono text-xs font-normal text-muted-foreground">{part.total ? `${number(part.done ?? 0)} / ${number(part.total)}` : ''}</span></span>
-          <Bar job={part} thin />
-          <span className="truncate font-mono text-[11px] text-muted-foreground">{part.current ? tail(part.current) : part.message ?? ' '}</span>
-        </button>)}
-        {started.length > parts.length && <button type="button" onClick={() => open(job.id)} className="grid place-items-center rounded-lg bg-muted/60 p-3 text-[13px] text-muted-foreground hover:bg-muted hover:text-foreground">and {plural(started.length - parts.length, 'more source')}</button>}
-      </div>
-      : <button type="button" onClick={() => open(job.id)} className="flex min-w-0 flex-wrap items-center gap-x-4 gap-y-2 rounded-lg border bg-card px-3.5 py-3 text-left hover:bg-hover">
-        <span className="text-sm font-medium">{jobTitle(job)}</span>
-        <span className="min-w-24 flex-1"><Bar job={job} /></span>
-        <span className="shrink-0 font-mono text-xs text-muted-foreground">{job.total ? `${number(job.done ?? 0)} / ${number(job.total)}` : job.message}</span>
-        <span className="shrink-0 font-mono text-xs font-medium">{percent(job.done, job.total)}</span>
-      </button>}
-  </section>
+function ListRun({ job }: { job: JobState }) {
+  const parts = job.parts ?? []
+  const detail = inParts(job)
+    ? `${number(parts.filter(partOver).length)} of ${number(parts.length)} done`
+    : job.total ? `${number(job.done ?? 0)} of ${number(job.total)}` : undefined
+  return <RunBand job={job} title={jobTitle(job)} detail={detail} current={inParts(job) ? undefined : job.current ? tail(job.current) : job.message} />
 }
 
 /** What was removed: hidden from the list and never run, with everything collected kept. Each can be brought back. */
@@ -340,13 +347,13 @@ function SourceView({ id, detail }: { id: string; detail: SourceDetail }) {
         {source.removed
           ? <p className="text-sm text-muted-foreground">Removed: hidden from the list and never run. Everything it collected is still in the archive. Restore brings it back as it was.</p>
           : here.mark === 'working' && job
-            ? <RunStrip job={job} part={job.parts?.find(part => part.name === id)} />
+            ? <SourceRun job={job} part={job.parts?.find(part => part.name === id)} />
             : <span className="text-sm"><StandingLine standing={here.mark === 'paused' ? { mark: 'paused', words: 'Paused: a run over every source skips it. Run starts it anyway.' } : here} /></span>}
         {lane && here.mark !== 'working' && <LaneBanner holder={lane} />}
         {[run.error, stage.error, enable.error, remove.error, investigate.error].map((error, i) => error && <ErrorBox key={i} error={error} />)}
       </div>
 
-      <Pipeline source={source} busy={busy} held={held} pending={stage.isPending ? stage.variables.stage : undefined} onStart={which => stage.mutate({ stage: which })} />
+      <Pipeline source={source} busy={busy} held={held} live={here.mark === 'working' && job ? liveStage(job, job.parts?.find(part => part.name === id)) : undefined} pending={stage.isPending ? stage.variables.stage : undefined} onStart={which => stage.mutate({ stage: which })} />
 
       <section className="grid">
         <SectionHead>Recent collections</SectionHead>
@@ -395,7 +402,8 @@ export function SourceSkeleton({ id }: { id?: string }) {
   </>
 }
 
-const STAGE_NAMES = ['Collected', 'Read', 'Indexed', 'Embedded']
+const STAGE_NAMES = ['Collected', 'Read', 'Indexed', 'Embedded'] as const
+type StageName = typeof STAGE_NAMES[number]
 
 /**
  * Where a source stands, as the four stages a document goes through, left to right. Each
@@ -403,12 +411,12 @@ const STAGE_NAMES = ['Collected', 'Read', 'Indexed', 'Embedded']
  * what is missing. The stage with work left carries the button that does it, and only
  * that one: a stage ahead of it has nothing to do until it runs.
  */
-function Pipeline({ source, busy, held, pending, onStart }: { source: ListedSource; busy: boolean; held?: string; pending?: SourceStage; onStart: (stage: SourceStage) => void }) {
+function Pipeline({ source, busy, held, live, pending, onStart }: { source: ListedSource; busy: boolean; held?: string; /** The stage a run is working on right now. */ live?: StageName; pending?: SourceStage; onStart: (stage: SourceStage) => void }) {
   const { stages } = source
   const left = behind(stages)
-  const { live = 0, gone = 0, blocked = 0, error = 0 } = source.liveness
+  const { live: fetched = 0, gone = 0, blocked = 0, error = 0 } = source.liveness
   const notLive = gone + blocked + error
-  const uncollected = Math.max(0, source.resources - live - notLive)
+  const uncollected = Math.max(0, source.resources - fetched - notLive)
   const next: SourceStage | undefined = left.read ? 'extract' : left.indexed ? 'index' : left.embedded || (stages.embedded === undefined && stages.indexed) ? 'embed' : undefined
   const start = (stage: SourceStage, label: string) => next === stage && !source.removed && <Tooltip>
     <TooltipTrigger asChild><span className="mt-1 inline-flex w-fit"><Button size="sm" variant="outline" disabled={busy} onClick={() => onStart(stage)}>{pending === stage ? <Spinner /> : <Play />}{label}</Button></span></TooltipTrigger>
@@ -416,25 +424,25 @@ function Pipeline({ source, busy, held, pending, onStart }: { source: ListedSour
   </Tooltip>
   const waiting = (n: number) => n ? `${number(n)} waiting` : ''
   return <div className="grid grid-cols-2 gap-x-8 gap-y-7 lg:grid-cols-4">
-    <Stage label="Collected" value={live} of={source.resources} share={source.resources ? (live + notLive) / source.resources : 0}
+    <Stage live={live === 'Collected'} label="Collected" value={fetched} of={source.resources} share={source.resources ? (fetched + notLive) / source.resources : 0}
       note={[gone && `${number(gone)} gone`, blocked && `${number(blocked)} blocked`, error && `${number(error)} failing`, uncollected && `${number(uncollected)} to collect`].filter(Boolean).join(' · ') || (source.resources ? 'every address is live' : 'nothing yet')}
       warn={Boolean(uncollected || blocked || error)} />
-    <Stage label="Read" value={stages.read} share={stages.collected ? (stages.read + stages.unreadable) / stages.collected : 0}
+    <Stage live={live === 'Read'} label="Read" value={stages.read} share={stages.collected ? (stages.read + stages.unreadable) / stages.collected : 0}
       note={[waiting(left.read), stages.unreadable && `${number(stages.unreadable)} could not be read`].filter(Boolean).join(' · ') || (stages.read ? 'all of it' : '')}
       warn={Boolean(left.read)} action={start('extract', 'Read the rest')} />
-    <Stage label="Indexed" value={stages.indexed} share={stages.read ? stages.indexed / stages.read : 0}
+    <Stage live={live === 'Indexed'} label="Indexed" value={stages.indexed} share={stages.read ? stages.indexed / stages.read : 0}
       note={waiting(left.indexed) || (stages.indexed ? 'searchable by keyword' : '')} warn={Boolean(left.indexed)} action={start('index', 'Index the rest')} />
-    <Stage label="Embedded" value={stages.embedded ?? 0} share={stages.indexed ? (stages.embedded ?? 0) / stages.indexed : 0}
+    <Stage live={live === 'Embedded'} label="Embedded" value={stages.embedded ?? 0} share={stages.indexed ? (stages.embedded ?? 0) / stages.indexed : 0}
       note={stages.embedded === undefined ? 'nothing in this archive is embedded yet' : waiting(left.embedded) || (stages.embedded ? 'searchable by meaning' : '')}
       warn={Boolean(left.embedded)} action={start('embed', stages.embedded ? 'Embed the rest' : 'Embed')} />
   </div>
 }
 
 /** One stage: how far it got as a bar, the number that got there, and what is missing in a line. */
-function Stage({ label, value, of, share, note, warn, action }: { label: string; value: number; of?: number; share: number; note: string; warn: boolean; action?: ReactNode }) {
+function Stage({ label, value, of, share, note, warn, live, action }: { label: StageName; value: number; of?: number; share: number; note: string; warn: boolean; /** A run is on this stage now. */ live?: boolean; action?: ReactNode }) {
   return <div className="grid content-start gap-1.5">
-    <span className="block h-1 rounded-full bg-track"><i className={`block h-full rounded-full ${warn ? 'bg-flame' : 'bg-foreground'}`} style={{ width: `${Math.min(1, share) * 100}%` }} /></span>
-    <span className="mt-1.5 text-xs text-muted-foreground">{label}</span>
+    <span className="block h-1 rounded-full bg-track"><i className={`block h-full rounded-full ${warn || live ? 'bg-flame' : 'bg-foreground'}`} style={{ width: `${Math.min(1, share) * 100}%` }} /></span>
+    <span className={`mt-1.5 flex items-center gap-1.5 text-xs ${live ? 'font-medium text-flame-ink' : 'text-muted-foreground'}`}>{live && <Pulse />}{label}</span>
     <span className="flex items-baseline gap-1.5"><b className="text-2xl leading-8 font-semibold tracking-[-0.02em] tabular-nums">{number(value)}</b>{of != null && of !== value && <span className="text-[13px] text-muted-foreground tabular-nums">of {number(of)}</span>}</span>
     <span className={`text-[13px] leading-5 ${warn ? 'text-flame-ink' : 'text-muted-foreground'}`}>{note}</span>
     {action}
@@ -450,31 +458,26 @@ function More({ title, aside, children }: { title: string; aside?: string; child
   </details>
 }
 
-/** The stages a run goes through, in order, for the strip that follows one. */
-const STAGES = ['discover', 'collect', 'extract', 'index', 'embed']
+/** What the run has of this source right now: its own part while the run walks sources one by one, else the run itself. */
+const runAt = (job: JobState, part?: JobPart) => part && !job.step ? part : job
+
+/** Which of the page's four stages a run is in for this source, if it is in one. Discovery is the start of collecting. */
+function liveStage(job: JobState, part?: JobPart): StageName | undefined {
+  const at = runAt(job, part)
+  if (!at.step || (part && at === part && partOver(part))) return undefined
+  return ({ discover: 'Collected', collect: 'Collected', extract: 'Read', transcribe: 'Read', index: 'Indexed', embed: 'Embedded' } as Record<string, StageName>)[stageOf(at.step)]
+}
 
 /**
- * This source's run as it happens, where its standing would be: the stage it is in of the
- * five, and how far through. In a run over several sources that is this source's part of
- * it until the stages the run does for all of them. A click opens the run's page, which
- * has the log.
+ * This source's run as it happens, where its standing would be: the same band the list
+ * wears, counting this source's own part of the run. Once its part is over and the run is
+ * still walking others, the band says so and shows how far the run is.
  */
-function RunStrip({ job, part }: { job: JobState; part?: JobPart }) {
-  const open = useOpenJob()
-  const at = part && !job.step ? part : job
-  const stage = STAGES.indexOf((at.step ?? '').split(' · ').at(-1) ?? '')
-  return <button type="button" onClick={() => open(job.id)} className="grid min-w-0 gap-2.5 rounded-lg border bg-card px-3.5 py-3 text-left hover:bg-hover">
-    <span className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1">
-      <span className="text-flame"><Pulse /></span>
-      <b className="text-sm font-medium text-flame-ink">{jobTitle({ kind: job.kind, step: at.step })}</b>
-      <span className="font-mono text-xs text-muted-foreground">{at.total != null ? `${number(at.done ?? 0)} / ${number(at.total)}` : at.message}</span>
-      <span className="ml-auto flex gap-1 text-xs max-sm:hidden">
-        {STAGES.map((name, i) => <span key={name} className={`rounded px-1.5 py-0.5 ${i === stage ? 'bg-flame-soft font-medium text-flame-ink' : i < stage ? 'text-foreground' : 'text-muted-foreground/70'}`}>{name}</span>)}
-      </span>
-      <span className="font-mono text-xs font-medium max-sm:ml-auto">{percent(at.done, at.total)}</span>
-    </span>
-    <Bar job={at} />
-  </button>
+function SourceRun({ job, part }: { job: JobState; part?: JobPart }) {
+  const at = runAt(job, part)
+  if (part && at === part && partOver(part)) return <RunBand job={job} title="Collected" detail="Waiting on the rest of the run" />
+  return <RunBand job={job} title={at.step ? stageWord(at.step) : 'Working'} detail={at.total ? `${number(at.done ?? 0)} of ${number(at.total)}` : undefined}
+    at={at === job ? jobProgress(job) : at.total ? { done: at.done ?? 0, total: at.total } : undefined} current={at.current ? tail(at.current) : at.message} />
 }
 
 /**

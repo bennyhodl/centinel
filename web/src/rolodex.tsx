@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { getRouteApi, Link } from '@tanstack/react-router'
 import { AtSign, ChevronLeft, ExternalLink, FileText, Mail, PenLine, Search } from 'lucide-react'
+import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
 import type { RolodexListed, RolodexShow } from './api'
 import { useIsMobile } from './hooks/use-mobile'
 import type { DrawnNode } from './graph-data'
@@ -18,11 +19,8 @@ const listRoute = getRouteApi('/_workspace/rolodex/')
 
 const listDetail = 'The people this archive names by linking to them. Open a name to see every source it comes up in.'
 
-/** How many of a source's pages a person's page names. Enough to recognise the kind of page; the count says the rest. */
-const EXAMPLES = 3
-
-/** A source's chip, the same slate mark a search result wears. */
-const chip = 'inline-flex items-center gap-1.5 rounded-full bg-muted py-0.5 pr-2 pl-1.5 text-xs text-foreground/80'
+/** How many sources a person's page lists before the rest are asked for: the ones that name them most. */
+const LEADING = 10
 
 /** The quiet label the column heads share with the section rules. */
 const caps = 'text-xs font-medium text-muted-foreground'
@@ -56,7 +54,7 @@ export function RolodexPage() {
       </Controls>
     </PageHeader>
     <div className="grid grid-cols-1 gap-7">
-      <section className="grid">
+      <section className="grid grid-cols-1">
         <ListHead />
         {list.error && <ErrorBox error={list.error} />}
         {data?.people.map(person => <PersonRow key={person.key} person={person} />)}
@@ -86,27 +84,43 @@ function Controls({ children }: { children: ReactNode }) {
 function ListHead() {
   return <div className={`flex h-9 items-center gap-6 ${caps}`}>
     <span className="flex-1">Name</span>
-    <span className="hidden w-80 sm:block">Sources</span>
+    <span className="w-44 max-sm:hidden">Named by</span>
     <span className="w-16 text-right">Pages</span>
   </div>
 }
 
+/**
+ * One name in a line: who, the address or account a link gives for them, which sources
+ * name them and across how many pages. The sources are a stack of their marks and a
+ * count; which ones, and how much each, is behind a hover and on the person's own page.
+ */
 function PersonRow({ person }: { person: RolodexListed }) {
   const ids = [...person.emails, ...person.profiles]
-  return <div className={`group relative flex flex-wrap items-center gap-x-6 gap-y-2 py-2.5 sm:flex-nowrap ${LIST_ROW}`}>
-    <span className="grid min-w-0 flex-1 basis-[calc(100%-5.5rem)] gap-0.5 sm:basis-0">
-      <Link to="/rolodex/$name" params={{ name: person.name }} className="w-fit max-w-full truncate text-sm leading-5 font-medium after:absolute after:inset-0">{person.name}</Link>
-      {ids.length
-        ? <span className="truncate font-mono text-xs text-muted-foreground">{ids.join('  ·  ')}</span>
-        : person.links > 0 && <span className="truncate text-xs text-muted-foreground">{plural(person.links, 'page about them', 'pages about them')}</span>}
+  return <div className={`group relative flex h-12 items-center gap-6 ${LIST_ROW}`}>
+    <span className="flex min-w-0 flex-1 items-baseline gap-3">
+      <Link to="/rolodex/$name" params={{ name: person.name }} className="max-w-full shrink-0 truncate text-sm font-medium after:absolute after:inset-0">{person.name}</Link>
+      <span className={`min-w-0 truncate text-xs text-muted-foreground max-md:hidden ${ids.length ? 'font-mono' : ''}`}>{ids.length ? ids.join('  ·  ') : person.links > 0 ? plural(person.links, 'page about them', 'pages about them') : ''}</span>
     </span>
-    <span className="order-3 flex w-full flex-wrap gap-1.5 sm:order-2 sm:w-80">{sourceChips(person.sources)}</span>
-    <span className="order-2 w-16 text-right text-[13px] tabular-nums text-muted-foreground sm:order-3">{number(person.pages)}</span>
+    <SourceStack sources={person.sources} />
+    <span className="w-16 shrink-0 text-right text-[13px] tabular-nums">{number(person.pages)}</span>
   </div>
 }
 
-function sourceChips(sources: Record<string, number>) {
-  return Object.entries(sources).map(([source, pages]) => <span key={source} className={chip}><SourceIcon source={source} size={12} />{source}<span className="font-mono text-[11px] opacity-70">{number(pages)}</span></span>)
+/** The sources that name somebody: the marks of the three that name them most, overlapped, and the one's name or how many there are. */
+function SourceStack({ sources }: { sources: Record<string, number> }) {
+  const ranked = Object.entries(sources).sort((a, b) => b[1] - a[1])
+  return <Tooltip>
+    <TooltipTrigger asChild>
+      <span className="relative z-10 flex w-44 shrink-0 items-center gap-2 max-sm:w-auto">
+        <span className="flex shrink-0 -space-x-1.5">{ranked.slice(0, 3).map(([source]) => <SourceIcon key={source} source={source} size={18} className="rounded-full ring-2 ring-background" />)}</span>
+        <span className="min-w-0 truncate text-[13px] text-muted-foreground max-sm:hidden">{ranked.length === 1 ? ranked[0][0] : plural(ranked.length, 'source')}</span>
+      </span>
+    </TooltipTrigger>
+    <TooltipContent className="grid gap-1 py-2">
+      {ranked.slice(0, 8).map(([source, pages]) => <span key={source} className="flex justify-between gap-6"><span>{source}</span><span className="tabular-nums opacity-70">{number(pages)}</span></span>)}
+      {ranked.length > 8 && <span className="opacity-70">and {plural(ranked.length - 8, 'more')}</span>}
+    </TooltipContent>
+  </Tooltip>
 }
 
 export function RolodexSkeleton() {
@@ -118,11 +132,11 @@ export function RolodexSkeleton() {
       </Controls>
     </PageHeader>
     <div aria-busy className="grid grid-cols-1 gap-7">
-      <section className="grid">
+      <section className="grid grid-cols-1">
         <ListHead />
-        {Array.from({ length: 6 }, (_, i) => <div key={i} className="flex items-center gap-6 py-3">
-          <span className="grid flex-1 gap-0.5"><span className="text-sm leading-5"><Skeleton mask="Guido Maniscalco" /></span><span className="font-mono text-xs"><Skeleton mask="guido.maniscalco@tampagov.net" /></span></span>
-          <span className="hidden w-80 sm:block"><Skeleton className="h-5 w-20 rounded-full" /></span>
+        {Array.from({ length: 8 }, (_, i) => <div key={i} className="flex h-12 items-center gap-6">
+          <span className="flex-1 text-sm"><Skeleton mask="Guido Maniscalco" /></span>
+          <span className="w-44 max-sm:hidden"><Skeleton className="h-[18px] w-24 rounded-full" /></span>
           <span className="w-16 text-right text-[13px]"><Skeleton mask="12" /></span>
         </div>)}
       </section>
@@ -176,21 +190,8 @@ export function PersonPage({ name }: { name: string }) {
     <div className="grid grid-cols-1 gap-10 md:grid-cols-[minmax(0,1.35fr)_minmax(0,1fr)]">
       <div className="grid min-w-0 grid-cols-1 content-start gap-10">
         {sources.length > 0 && <PersonGraph show={show.data} />}
-        <Section title="Sources" aside={sources.length ? 'every one the name comes up in' : undefined}>
-          {sources.map(appearance => {
-            const pages = person?.sources[appearance.source]
-            return <div key={appearance.source} className="grid grid-cols-1 gap-2 py-3">
-              <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
-                <SourceIcon source={appearance.source} size={22} className="text-xs" />
-                <b className="text-sm font-medium">{appearance.source}</b>
-                <span className="text-xs text-muted-foreground sm:ml-auto sm:text-right">{howNamed(appearance, plural)}</span>
-              </div>
-              {pages && <div className="ml-[34px] grid grid-cols-1 gap-1">
-                {pages.examples.slice(0, EXAMPLES).map(address => <a key={address} href={address} target="_blank" rel="noreferrer" className="group inline-flex max-w-full items-center gap-1.5 font-mono text-xs text-ink-soft hover:underline hover:underline-offset-4"><span className="truncate">{address.replace(/^https?:\/\//, '')}</span><ExternalLink className="size-3 shrink-0 text-muted-foreground opacity-0 transition-opacity duration-(--motion-micro) group-hover:opacity-100" /></a>)}
-                {pages.pages > EXAMPLES && <span className="text-xs text-muted-foreground">and {plural(pages.pages - Math.min(EXAMPLES, pages.examples.length), 'more page')}</span>}
-              </div>}
-            </div>
-          })}
+        <Section title="Sources" aside={sources.length > 1 ? 'most first' : undefined}>
+          <Appearances name={person?.name ?? name} sources={sources} pages={person?.sources ?? {}} />
           {!sources.length && <Nobody>
             <span className="text-base font-semibold text-foreground">Nobody by this name</span>
             <span>No link carries this name and no indexed document holds it, spelled this way.</span>
@@ -219,6 +220,37 @@ export function PersonPage({ name }: { name: string }) {
           </Section>}
       </div>
     </div>
+  </>
+}
+
+/**
+ * Every source the name comes up in, the ones that name them most first: a bar for how
+ * much against the most, and the count in words. A row opens a search for the name in
+ * that source; a page that links them is one click under it. The long tail of sources
+ * that name them once waits behind a button.
+ */
+function Appearances({ name, sources, pages }: { name: string; sources: RolodexShow['sources']; pages: NonNullable<RolodexShow['person']>['sources'] }) {
+  const [all, setAll] = useState(false)
+  const ranked = useMemo(() => [...sources].sort((a, b) => weightOf(b) - weightOf(a)), [sources])
+  const most = ranked.length ? weightOf(ranked[0]) : 0
+  const shown = all ? ranked : ranked.slice(0, LEADING)
+  return <>
+    {shown.map(appearance => {
+      const linked = pages[appearance.source]
+      return <div key={appearance.source} className={`relative grid grid-cols-1 gap-1 py-2.5 ${LIST_ROW}`}>
+        <div className="flex items-center gap-3">
+          <SourceIcon source={appearance.source} size={18} />
+          <Link to="/" search={{ text: name, source: appearance.source }} className="min-w-0 shrink-0 truncate text-sm font-medium after:absolute after:inset-0" title={`Search ${appearance.source} for ${name}`}>{appearance.source}</Link>
+          <span className="min-w-6 flex-1 max-sm:hidden"><span className="ml-auto block h-1 max-w-40 overflow-hidden rounded-full bg-track"><i className="block h-full rounded-full bg-foreground/60" style={{ width: `${most ? Math.max(2, weightOf(appearance) / most * 100) : 0}%` }} /></span></span>
+          <span className="shrink-0 text-right text-xs text-muted-foreground max-sm:ml-auto sm:w-56">{howNamed(appearance, plural)}</span>
+        </div>
+        {linked?.examples[0] && <a href={linked.examples[0]} target="_blank" rel="noreferrer" className="relative z-10 ml-[30px] inline-flex w-fit max-w-[calc(100%-30px)] items-center gap-1.5 font-mono text-xs text-muted-foreground hover:text-foreground hover:underline hover:underline-offset-4">
+          <span className="truncate">{linked.examples[0].replace(/^https?:\/\//, '')}</span>
+          {linked.pages > 1 && <span className="shrink-0 font-sans">and {number(linked.pages - 1)} more</span>}
+        </a>}
+      </div>
+    })}
+    {ranked.length > LEADING && !all && <button type="button" onClick={() => setAll(true)} className={`flex h-10 items-center text-left text-[13px] text-muted-foreground hover:text-foreground ${LIST_ROW}`}>Show {plural(ranked.length - LEADING, 'more source')}</button>}
   </>
 }
 
@@ -291,7 +323,7 @@ function PersonGraph({ show }: { show: RolodexShow }) {
   // Room for a handful of each kind, and fewer on a phone, where the drawing is as wide as
   // the screen and its type must stay a size that can be read. The lists under it have every one.
   const narrow = useIsMobile()
-  const { shown, left } = useMemo(() => { const most = strongest(show, narrow ? 4 : 8); return { shown: personGraph(most.show), left: most.left } }, [show, narrow])
+  const { shown, left } = useMemo(() => { const most = strongest(show, narrow ? 4 : 6); return { shown: personGraph(most.show), left: most.left } }, [show, narrow])
   const frameRef = useRef<HTMLDivElement>(null)
   const [hover, setHover] = useState<{ id: string; x: number; y: number; flip: boolean } | null>(null)
   const openable = shown.nodes.some(node => node.kind === 'identifier')
@@ -379,14 +411,9 @@ function PersonGraph({ show }: { show: RolodexShow }) {
         <span className="truncate text-xs text-muted-foreground">{lineOf(hovered)}</span>
       </div>}
     </div>
-    <figcaption className="grid gap-1.5 px-1 text-xs text-muted-foreground">
-      <span className="flex flex-wrap items-center gap-x-4 gap-y-1.5">
-        <span className="inline-flex items-center gap-1.5"><span className="size-3 rounded-full border-[1.5px] border-foreground bg-canvas" />Person</span>
-        <span className="inline-flex items-center gap-1.5"><span className="size-3 rounded-full bg-foreground" />Source</span>
-        {openable && <span className="inline-flex items-center gap-1.5"><span className="size-3 rounded-full bg-stone" />Address, account, page about them</span>}
-        <span className="inline-flex items-center gap-1.5"><span className="h-0.5 w-5 rounded-full bg-rule" /><span className="h-1 w-5 rounded-full bg-rule" />How often it names them</span>
-      </span>
-      {(left.sources > 0 || left.identifiers > 0) && <span>The strongest of each are drawn. {[left.sources && plural(left.sources, 'more source'), left.identifiers && plural(left.identifiers, 'more link')].filter(Boolean).join(' and ')} below.</span>}
+    <figcaption className="px-1 text-xs leading-5 text-muted-foreground">
+      Sources above{openable ? ', what their links point at below' : ''}. A heavier line names them more often.
+      {(left.sources > 0 || left.identifiers > 0) && <> Only the strongest are drawn: {[left.sources && plural(left.sources, 'more source'), left.identifiers && plural(left.identifiers, 'more link')].filter(Boolean).join(' and ')} in the lists.</>}
     </figcaption>
   </figure>
 }

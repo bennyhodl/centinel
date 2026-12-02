@@ -68,6 +68,25 @@ export function reachOf(question: Question, questions: Question[], scores: Recor
   return share
 }
 
+/**
+ * Where the documents a question has been asked of landed, from the same score facets:
+ * how many were asked, and how many gave each answer. An answer is the one a document
+ * gave when its probability there is a half or more, the line a follow-up is asked at; a
+ * yes-or-no question's "no" is everyone else. Nothing for a question no run has asked.
+ */
+export function landedOf(question: Question, scores: Record<string, number[]> = {}): { asked: number; by: Record<string, number> } | undefined {
+  const all = (tag: string) => (scores[tag] || []).reduce((sum, count) => sum + count, 0)
+  const half = (tag: string) => (scores[tag] || []).slice(5).reduce((sum, count) => sum + count, 0)
+  if (!isChoice(question)) {
+    const asked = all(question.id)
+    return asked ? { asked, by: { yes: half(question.id), no: asked - half(question.id) } } : undefined
+  }
+  const options = question.options || []
+  // A choice's own tag scores its exclude options together; without one, any option's count is everyone asked.
+  const asked = Math.max(all(question.id), ...options.map(option => all(`${question.id}:${option.id}`)))
+  return asked ? { asked, by: Object.fromEntries(options.map(option => [option.id, half(`${question.id}:${option.id}`)])) } : undefined
+}
+
 /** The parts of a question the server versions or applies, for a dirty check. */
 export const questionSnapshot = (questions: Question[]) => JSON.stringify(questions.map(question => ({
   id: question.id,

@@ -76,23 +76,31 @@ with it, and are asked again if the document reaches them.
 
 ## The canvas
 
-The page is one canvas. Drag to move it, scroll to zoom.
+The page is one canvas, and it shows every question at once. Read it left to right, the
+way a document goes through it. It scrolls like a page and drags like a map; pinch, or hold
+Ctrl and scroll, to zoom.
 
-- **Source** picks which chain to look at. A chain's first question is its source, asked of
-  every document. Its answers run along its foot, and each follow-up hangs below the answer
-  it is asked after.
-- **Add** offers the question groups Centinel ships, a blank yes-or-no question and a blank
-  choice. A group you already have shows as added. A store that has never saved questions
-  gets every group the first time anything reads them, and the menu offers back any you
-  later remove.
-- Click a question to edit it: its id, its kind, the wording, each option with its
-  description and action, the threshold and the review floor. **Asked of** moves it under
-  another question's answer, or back to being a source. Hover an answer and press **+** to
-  ask a follow-up under it. Deleting a question moves its follow-ups up to the answer it
-  followed.
-- Each question has a checkbox that decides whether a run asks it.
-- **Save tree** writes your edits. Saving refuses a `when` that names no answer in the set,
-  and a chain that leads back to itself.
+- **Every document** is where they come in: how many documents the scope under the canvas
+  holds. Each question beside it is asked of all of them.
+- A question's card has a line for each answer. The line says how many of the documents asked
+  so far gave that answer, and what the policy does with them: `→ excluded from 0.90`,
+  `→ tagged from 0.80`. The count is of answers, a yes at a half or more; the rule applies
+  to the ones at or above its score. A question nobody has run yet says so.
+- A follow-up sits to the right of its parent, joined to the answer it is asked after.
+  Press the **+** at the end of an answer to ask a follow-up there. Deleting a question
+  moves its follow-ups up to the answer it followed.
+- **+** beside the title, or **Ask every document something else** under the last
+  question, adds one: the question groups Centinel ships, a yes-or-no question or a choice
+  of your own. A group you already have shows as added. A store that has never saved
+  questions gets every group the first time anything reads them, and the list offers back
+  any you later remove.
+- Click a question to change it: the wording, the kind of answer, what each answer does,
+  the score it acts from and the score a person reviews from, its name, and **Asked of**,
+  which moves it under another question's answer or back to every document.
+- The tick on a card decides whether the next run asks it.
+- **Save**, at the top right, writes your edits; it shows only while there are some.
+  Saving refuses a `when` that names no answer in the set, and a chain that leads back to
+  itself.
 
 ### What ships
 
@@ -114,21 +122,22 @@ answer lands. Then run the rest.
 
 A run asks the checked questions about a set of documents. There are four ways to start one.
 
-**Run classifiers**, the bar at the top of the canvas, is the usual one. Choose a source or
-all of them. It shows how many documents that is, about how many tokens, and what it would
-cost. **Classify N documents** scores every indexed document in that scope, excluded ones
-too, with no cap. If you have edited the tree, it saves it first.
+The bar at the foot of the canvas is the usual one. Choose a source or every source; the
+canvas's counts follow the choice. The bar shows how many questions are checked, about how
+many tokens that is, and what it would cost. **Classify N documents** scores every indexed
+document in that scope, excluded ones too, with no cap. If you have edited the tree, the
+button saves it first and says so.
 
-**Run**, at the top right, opens a dialog for a narrower run.
+The sliders button beside it opens a dialog for a narrower run.
 
 | Setting | What it does |
 |---|---|
-| **Documents** | **A sample** of a size you choose, or **All matching** |
-| **Source**, **Usage** | Narrow the documents |
+| **Documents** | **A sample of** a size you choose, or **Everything that matches** |
+| **From**, **Usage** | Narrow the documents |
 | **More filters** | Text, address, or a score band of an existing question |
 | **Output** | **Save a run**, or **Preview only** |
 | **Model** | The Jev model. The default is the one in `[classify]` in the config |
-| **In flight** | Documents out to Jev at once, from 1 to 32 |
+| **At once** | Documents out to Jev at once, from 1 to 32 |
 | **Evaluation date** | Recorded with the run |
 
 A **preview** scores the same documents and shows the results on the page, but writes
@@ -136,9 +145,10 @@ nothing: no run, no exclusions, no tags. It is how you try a reworded question o
 documents before saving it. It still costs what a run costs, and it is counted in
 [Spend](spend.md).
 
-**Test a document**, also at the top right, sends one document you pick through the checked
-chain as a preview. It asks only the questions on that document's path and lights the answers
-Jev gave on the canvas.
+**Test a document**, at the top right, sends one document you pick through the checked
+questions as a preview. It asks only the questions on that document's path, lights that path
+on the canvas with the probability of each answer, and says what would happen to the
+document.
 
 The reader's **Classify** runs every saved question on one document, and **Classify this
 source** on a Search page does the same for a source. See [Reading a document](read.md).

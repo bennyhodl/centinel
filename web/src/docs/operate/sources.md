@@ -95,15 +95,21 @@ The **Sources** page does the same, for an administrator signed in to the worksp
   `investigations/` in the store, and **Copy report for an agent** puts all of it on the
   clipboard as Markdown, for an agent to improve the scraping from. If something recognised
   it, adding it is one click.
-- The list is grouped by where each source stands, the ones that want something first:
-  **Working** while a run works on it, **Stuck**, **Needs you** when something waits on
-  you, **Up to date** when everything it collected is read, indexed and embedded, and
-  **Paused**. What most of a group has in common is said once at its head. Tick
+- The list is grouped by where each source stands, what is moving first and then what wants
+  something: **Working** while a run works on it, **Stuck**, **Needs you** when something
+  waits on you, **Up to date** when everything it collected is read, indexed and embedded,
+  and **Paused**. What most of a group has in common is said once at its head. While a run
+  is going, a band above the list says what it is doing and how far along it is, and opens
+  the run. A run over several sources is counted in sources, and the list splits the ones it
+  covers three ways: **Working**, each with its own stage and count, **Queued** for the
+  ones it has yet to reach, and **Collected** for the ones waiting on the rest. Tick
   sources to run them together, finish processing what they hold, pause them or remove
   them; what can be done with the ticked ones rides at the foot of the window. A removed source is hidden under **Removed** at the foot of the list and is never
   run; everything it collected stays in the archive, and **Restore** brings it back.
 - Each source's page opens on where it stands at each stage, left to right: collected, read,
-  indexed, embedded, with a button on the one stage that has work left. Below that are its
+  indexed, embedded, with a button on the one stage that has work left. While a run is on
+  the source, the same band heads the page with this source's own count, and the stage the
+  run is in is marked. Below that are its
   recent collections, each a line that opens the collection in History, and, folded away, how it is collected, the addresses that are not live and its crumbs. **Run** takes the store's one run lane, the
   same one a schedule takes: while a run holds it, a second is refused rather than queued.
   The run is a job under its journal id — the page goes to that job as it

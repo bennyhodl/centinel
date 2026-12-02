@@ -12,7 +12,7 @@ import {
 } from './spend-logic'
 import { ErrorBox, PageHeader, Segmented } from './ui'
 import { Button } from '@/components/ui/button'
-import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
+import { Dialog, DialogBody, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { Skeleton } from '@/components/ui/skeleton'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
 
@@ -224,7 +224,7 @@ function ModelDialog({ model, metric, color, price, span, buckets, onClose }: {
         <DialogTitle className="flex items-center gap-2"><span aria-hidden className="size-2.5 rounded-full" style={{ backgroundColor: color }} />{modelLabel(model.model)}</DialogTitle>
         <DialogDescription>{providerLine(model, price)}{unknown ? '' : ` · ${formatPercent(model.costShare)} of cost`}</DialogDescription>
       </DialogHeader>
-      <div className="flex flex-col gap-8">
+      <DialogBody className="flex flex-col gap-8">
         <div className="grid grid-cols-2 gap-x-6 gap-y-4 sm:grid-cols-4">
           {stats.map(stat => <div key={stat.label} className="flex min-w-0 flex-col gap-0.5"><span className="text-xs text-muted-foreground">{stat.label}</span><span className="text-2xl font-semibold tabular-nums">{stat.value}</span></div>)}
         </div>
@@ -234,8 +234,8 @@ function ModelDialog({ model, metric, color, price, span, buckets, onClose }: {
           {!unknown && <ShareBar label="Cost by stage" metric="cost" segments={stageSegments(model.byStage)} />}
           <ShareBar label="Tokens by stage" metric="tokens" segments={stageSegments(model.byStage)} />
         </div>
-      </div>
-      <DialogFooter className="text-xs text-muted-foreground sm:justify-start">
+      </DialogBody>
+      <DialogFooter className="justify-start text-xs text-muted-foreground">
         {price
           ? `${formatUsd(price.input)} per 1M input${price.output ? `, ${formatUsd(price.output)} per 1M output` : ''} · ${price.source}`
           : 'No cloud model has these weights, so its tokens are counted and left unpriced.'}

@@ -68,9 +68,9 @@ export function VectorMaintenance({ reportId, onReport }: { reportId: string; on
     </div>}
     {confirmRepair && <Dialog open onOpenChange={setConfirmRepair}>
       <DialogContent>
-        <DialogHeader><DialogTitle>Remove unreadable derived vectors?</DialogTitle><DialogDescription>This removes {plural(unreadable.length, 'fragment')} from the vector table. Archived documents remain available. Re-embedding is a separate action after you check the storage.</DialogDescription></DialogHeader>
-        {repair.error && <ErrorBox error={repair.error} />}
-        <DialogFooter><Button variant="outline" onClick={() => setConfirmRepair(false)}>Cancel</Button><Button variant="destructive" disabled={busy} onClick={() => repair.mutate()}>{repair.isPending ? <Spinner /> : <Wrench />}Remove unreadable vectors</Button></DialogFooter>
+        <DialogHeader className="pb-5"><DialogTitle>Remove unreadable vectors?</DialogTitle><DialogDescription>{plural(unreadable.length, 'fragment')} will leave the vector table. The documents stay in the archive. Embedding them again is a separate step, after you check the storage.</DialogDescription></DialogHeader>
+        {repair.error && <div className="px-6 pb-4"><ErrorBox error={repair.error} /></div>}
+        <DialogFooter><Button variant="ghost" onClick={() => setConfirmRepair(false)}>Cancel</Button><Button variant="destructive" disabled={busy} onClick={() => repair.mutate()}>{repair.isPending ? <Spinner /> : <Wrench />}Remove unreadable vectors</Button></DialogFooter>
       </DialogContent>
     </Dialog>}
   </>

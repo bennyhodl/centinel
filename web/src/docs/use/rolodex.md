@@ -50,10 +50,13 @@ two questions. Without an index, document text is not searched, and the answer s
 rather than reading as nowhere.
 
 On the web, **Rolodex** in the sidebar is the same list: search a name, narrow it to one
-source, and open a name for its page — every source it comes up in, its addresses, accounts
-and pages about them, and a graph of the person, the sources around them and what their links
-point at. The graph draws the handful of each that name them most, and says how many more the
-lists under it hold. Any approved account can read both. A name no link carries has a page too: search
+source, and open a name for its page. A row of the list shows the marks of the sources that
+name them most and how many there are; hover for which. A name's page has every source it
+comes up in, the ones that name it most first with a bar for how much, its addresses,
+accounts and pages about them, and a graph of the person, the sources around them and what
+their links point at. A source's row opens a search for the name in that source. The graph
+draws the handful of each that name them most, and says how many more the lists hold; the
+list shows ten sources until you ask for the rest. Any approved account can read both. A name no link carries has a page too: search
 it, and the empty list offers to look for it in document text.
 
 ---

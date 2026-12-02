@@ -5,10 +5,12 @@ import { api, type ScheduleDefinition, type ScheduleRow } from './api'
 import { queries } from './queries'
 import { useOpenJob } from './jobs'
 import { plural, sourcesPhrase } from './format'
-import { Empty, ErrorBox, IconButton, PageHeader, Spinner } from './ui'
+import { SourceChecklist } from './picker'
+import { Empty, ErrorBox, IconButton, PageHeader, Segmented, Spinner } from './ui'
 import { Button } from './components/ui/button'
 import { Input } from './components/ui/input'
-import { Dialog, DialogContent, DialogHeader, DialogTitle } from './components/ui/dialog'
+import { Dialog, DialogBody, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from './components/ui/dialog'
+import { Field, FieldDescription, FieldGroup, FieldLabel } from './components/ui/field'
 
 const empty: ScheduleDefinition = { id: '', cron: '0 3 * * *', tz: null, sources: [], enabled: true }
 const fireTime = (time: string, zone: string) => new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short', timeZone: zone === 'local' ? undefined : zone }).format(new Date(time))
@@ -75,21 +77,46 @@ function ScheduleEditor({ definition, creating, automatic, onClose }: { definiti
   const client = useQueryClient()
   const save = useMutation({ mutationFn: () => api.saveSchedule(draft, creating), onSuccess: () => { client.invalidateQueries({ queryKey: ['schedules'] }); onClose() } })
   const chosen = draft.sources ?? []
+  // Naming no source means every enabled one; the list shows once the reader asks to choose.
+  const [choosing, setChoosing] = useState(chosen.length > 0)
   return <Dialog open onOpenChange={open => { if (!open && !save.isPending) onClose() }}>
-    <DialogContent className="max-h-[85vh] overflow-y-auto sm:max-w-lg">
-      <DialogHeader><DialogTitle>{creating ? 'Add a schedule' : `Edit ${definition.id}`}</DialogTitle></DialogHeader>
-      <form className="grid gap-5" onSubmit={event => { event.preventDefault(); save.mutate() }}>
-        <label className="grid gap-2 text-sm">Schedule id<Input required value={draft.id} disabled={!creating} onChange={event => setDraft({ ...draft, id: event.target.value })} placeholder="tampa-daily" /></label>
-        <label className="grid gap-2 text-sm">Cron expression<Input required className="font-mono" value={draft.cron} onChange={event => setDraft({ ...draft, cron: event.target.value })} /><span className="text-xs text-muted-foreground">Minute, hour, day of month, month, weekday. For example, 0 3 * * * runs daily at 3 am.</span></label>
-        <label className="grid gap-2 text-sm">Timezone<Input value={draft.tz ?? ''} onChange={event => setDraft({ ...draft, tz: event.target.value || null })} placeholder="Host timezone" /></label>
-        <fieldset className="grid gap-2"><legend className="mb-2 text-sm">Sources</legend><p className="mb-2 text-xs text-muted-foreground">Leave all unchecked to collect every enabled source.</p>
-          <div className="grid max-h-44 gap-2 overflow-y-auto">{data.sources.map(source => <label key={source.id} className="flex items-center gap-2 text-sm"><input type="checkbox" checked={chosen.includes(source.id)} onChange={event => setDraft({ ...draft, sources: event.target.checked ? [...chosen, source.id] : chosen.filter(id => id !== source.id) })} />{source.id}{!source.enabled && <span className="text-xs text-muted-foreground">disabled</span>}</label>)}</div>
-          {chosen.filter(id => !data.sources.some(source => source.id === id)).map(id => <label key={id} className="flex items-center gap-2 text-sm text-destructive"><input type="checkbox" checked onChange={() => setDraft({ ...draft, sources: chosen.filter(source => source !== id) })} />{id} (missing source)</label>)}
-        </fieldset>
-        <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={draft.enabled !== false} onChange={event => setDraft({ ...draft, enabled: event.target.checked })} />Enable this schedule</label>
-        <p className="text-xs text-muted-foreground">{automatic ? 'Changes apply to this server before its next collection.' : 'Automatic collection is off on this server. Changes are saved for the next scheduled server.'} Fire times include this installation's configured jitter.</p>
-        {save.error && <ErrorBox error={save.error} />}
-        <div className="flex justify-end gap-2"><Button type="button" variant="outline" disabled={save.isPending} onClick={onClose}>Cancel</Button><Button disabled={save.isPending}>{save.isPending && <Spinner />}Save schedule</Button></div>
+    <DialogContent>
+      <form className="contents" onSubmit={event => { event.preventDefault(); save.mutate() }}>
+        <DialogHeader>
+          <DialogTitle>{creating ? 'Add a schedule' : definition.id}</DialogTitle>
+          <DialogDescription>{automatic ? 'Changes apply before the next collection.' : 'Automatic collection is off on this server. Changes are kept for one that has it on.'}</DialogDescription>
+        </DialogHeader>
+        <DialogBody><FieldGroup>
+          {creating && <Field>
+            <FieldLabel htmlFor="schedule-id">Name</FieldLabel>
+            <Input id="schedule-id" required autoFocus value={draft.id} onChange={event => setDraft({ ...draft, id: event.target.value })} placeholder="tampa-daily" className="font-mono text-[13px]" />
+          </Field>}
+          <div className="grid grid-cols-[minmax(0,3fr)_minmax(0,2fr)] gap-3">
+            <Field>
+              <FieldLabel htmlFor="schedule-cron">When</FieldLabel>
+              <Input id="schedule-cron" required className="font-mono text-[13px]" value={draft.cron} onChange={event => setDraft({ ...draft, cron: event.target.value })} />
+            </Field>
+            <Field>
+              <FieldLabel htmlFor="schedule-tz">Time zone</FieldLabel>
+              <Input id="schedule-tz" value={draft.tz ?? ''} onChange={event => setDraft({ ...draft, tz: event.target.value || null })} placeholder="The server's" />
+            </Field>
+            <FieldDescription className="col-span-full -mt-1">Cron: minute, hour, day of month, month, weekday. <code className="font-mono">0 3 * * *</code> is every day at 3 am. A little jitter is added to each fire time.</FieldDescription>
+          </div>
+          <Field>
+            <FieldLabel>Sources</FieldLabel>
+            <Segmented small label="Which sources" value={choosing ? 'some' : 'all'} onChange={value => { setChoosing(value === 'some'); if (value === 'all') setDraft({ ...draft, sources: [] }) }} options={[['all', 'Every enabled source'], ['some', chosen.length ? `Only these ${chosen.length}` : 'Only some']]} />
+            {choosing && <SourceChecklist chosen={chosen} onChange={sources => setDraft({ ...draft, sources })} sources={data.sources.map(source => ({ id: source.id, note: source.enabled ? undefined : 'paused' }))} />}
+          </Field>
+          <Field>
+            <FieldLabel>Runs on its own</FieldLabel>
+            <Segmented small label="Whether the schedule fires" value={draft.enabled !== false ? 'on' : 'off'} onChange={value => setDraft({ ...draft, enabled: value === 'on' })} options={[['on', 'On'], ['off', 'Paused']]} />
+          </Field>
+          {save.error && <ErrorBox error={save.error} />}
+        </FieldGroup></DialogBody>
+        <DialogFooter>
+          <Button type="button" variant="ghost" disabled={save.isPending} onClick={onClose}>Cancel</Button>
+          <Button disabled={save.isPending}>{save.isPending && <Spinner />}{creating ? 'Add' : 'Save'}</Button>
+        </DialogFooter>
       </form>
     </DialogContent>
   </Dialog>

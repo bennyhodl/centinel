@@ -14,7 +14,8 @@ centinel serve
 anything, which is what a machine that serves a corpus somebody else collects wants.
 
 Administrators can also open **Schedules** at `/schedules` in the workspace. Create or edit
-an id, cron expression, timezone and source selection, preview the next three fire times,
+a schedule's name, cron expression, time zone and sources (every enabled one, or the ones
+you tick), preview the next three fire times,
 and pause, resume or remove a schedule. **Run now** starts a manual collection in the
 same lane as scheduled and CLI runs and opens its job log.
 
@@ -106,8 +107,8 @@ centinel history --run 8f3c         # one run, by id or unambiguous prefix — t
 `history` covers **manual runs too**, not only scheduled ones. It is a record of attempts.
 
 While a run is going — scheduled, started from the page, or typed in a terminal — the
-workspace shows it at the foot of the sidebar and under **Working now** on the Sources
-page, with its stage and its count; clicking it opens the run's own page, with a live log and a
+workspace shows it at the foot of the sidebar and in a band at the top of the Sources
+page, with what it is doing and how far along it is; clicking it opens the run's own page, with a live log and a
 Stop button, whichever process on the store is running it. A run over several sources lists
 the ones under way, each with its own stage and count, and the rest under **All**; clicking
 a source shows only its lines of the log. `history` is what is left afterwards.
