@@ -315,6 +315,7 @@ pub(crate) async fn embed_with(
             &inference.embed.query_prefix,
             crate::spend::Ledger::new(&ctx.store),
         )
+        .map(|embedder| embedder.with_progress(progress.clone()))
     };
 
     let index_path = ctx.store.require_index()?;

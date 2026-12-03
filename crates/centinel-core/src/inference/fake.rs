@@ -87,6 +87,23 @@ pub(crate) async fn serve_rate_limited(times: usize, retry_after_secs: u64) -> F
     .await
 }
 
+/// A server that answers every request with a 429 saying to retry after
+/// `retry_after_secs`, until `window` has passed — a provider that is full for a while,
+/// however few requests it is sent.
+pub(crate) async fn serve_rate_limited_for(
+    window: std::time::Duration,
+    retry_after_secs: u64,
+) -> FakeServer {
+    serve_with(
+        0,
+        Some(Trouble::RateLimitedUntil {
+            until: std::time::Instant::now() + window,
+            retry_after_secs,
+        }),
+    )
+    .await
+}
+
 /// What a fake server answers in place of the model.
 #[derive(Clone, Copy)]
 enum Trouble {
@@ -94,6 +111,11 @@ enum Trouble {
     After { answered: usize, status: u16 },
     /// The first `times` requests to each path get a 429 with OpenRouter's body.
     RateLimited { times: usize, retry_after_secs: u64 },
+    /// Every request gets a 429 with OpenRouter's body until `until`.
+    RateLimitedUntil {
+        until: std::time::Instant,
+        retry_after_secs: u64,
+    },
 }
 
 impl Trouble {
@@ -106,18 +128,27 @@ impl Trouble {
             Self::RateLimited {
                 times,
                 retry_after_secs,
-            } if nth <= times => Some((
-                429,
-                json!({"error": {
-                    "message": "You exceeded your rate limits",
-                    "code": 429,
-                    "metadata": {"retry_after_seconds": retry_after_secs},
-                }})
-                .to_string(),
-            )),
+            } if nth <= times => Some(rate_limited(retry_after_secs)),
+            Self::RateLimitedUntil {
+                until,
+                retry_after_secs,
+            } if std::time::Instant::now() < until => Some(rate_limited(retry_after_secs)),
             _ => None,
         }
     }
+}
+
+/// A 429 as OpenRouter words it.
+fn rate_limited(retry_after_secs: u64) -> (u16, String) {
+    (
+        429,
+        json!({"error": {
+            "message": "You exceeded your rate limits",
+            "code": 429,
+            "metadata": {"retry_after_seconds": retry_after_secs},
+        }})
+        .to_string(),
+    )
 }
 
 async fn serve_with(salt: u64, trouble: Option<Trouble>) -> FakeServer {

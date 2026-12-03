@@ -71,6 +71,12 @@ impl Embedder {
         self
     }
 
+    /// Tells rate limits to the op's progress rather than only the log.
+    pub fn with_progress(mut self, progress: crate::op::Progress) -> Self {
+        self.client = self.client.with_progress(progress);
+        self
+    }
+
     pub fn endpoint(&self) -> &Endpoint {
         &self.client.endpoint
     }
