@@ -1122,8 +1122,17 @@ async fn run(
 
         let writer_gone = || anyhow::anyhow!("the writer stopped; its error follows");
         async {
-            while let Some(outcome) = results.next().await {
-                cancel.check()?;
+            loop {
+                // A request waiting out a rate limit waits as long as the server asks; a
+                // cancel does not wait with it.
+                let outcome = tokio::select! {
+                    biased;
+                    () = cancel.cancelled() => return Err(crate::op::Cancelled.into()),
+                    next = results.next() => match next {
+                        Some(outcome) => outcome,
+                        None => break,
+                    },
+                };
                 let (entries, misses) = outcome?;
                 sent += entries.len();
                 skipped.extend(misses);
@@ -2246,6 +2255,25 @@ mod tests {
             server.hits("embeddings"),
             3,
             "one batch, three attempts, no split"
+        );
+    }
+
+    /// A rate limit is the provider's pace, not an outage: the run waits through more 429s
+    /// than an outage gets attempts, and embeds every chunk without splitting a batch.
+    #[tokio::test]
+    async fn a_rate_limit_is_waited_out_and_the_run_finishes() {
+        let server = crate::inference::fake::serve_rate_limited(3, 1).await;
+        let (_d, ctx) = indexed_store(5).await;
+        seed(&ctx, 1, &Space::of(&server.endpoint(Capability::Embed)), 0).await;
+
+        let report = embed_on(&ctx, &server, EmbedArgs::default()).await.unwrap();
+        assert_eq!(report.remaining, 0, "{report:?}");
+        assert!(report.skipped.is_empty(), "{report:?}");
+        // Three 429s outlast the three attempts an outage gets; the run went on past them.
+        assert!(
+            server.hits("embeddings") > 3,
+            "{}",
+            server.hits("embeddings")
         );
     }
 

@@ -77,8 +77,10 @@ A window the server will not take — a 4xx, a timeout after three attempts, a r
 fails verification — is **split in half** and each half sent again, so one chunk the server
 will not take costs a dozen requests rather than sixty-four, and is reported as skipped. A
 failure about the server rather than the input is the exception: nothing listening, a
-refused key, a width the table does not hold, or 5xx and 429 after three attempts. Every
-later request would fail the same way, so the run stops on it and the next run resumes.
+refused key, a width the table does not hold, or 5xx after three attempts. Every later
+request would fail the same way, so the run stops on it and the next run resumes. A 429 is
+neither: the run pauses as long as the server asks and sends the batch again, for as long as
+it takes (see [Inference](inference.md)).
 
 ## Resumability is a consequence, not a feature
 
