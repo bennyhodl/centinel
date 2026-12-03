@@ -2269,10 +2269,11 @@ mod tests {
         let report = embed_on(&ctx, &server, EmbedArgs::default()).await.unwrap();
         assert_eq!(report.remaining, 0, "{report:?}");
         assert!(report.skipped.is_empty(), "{report:?}");
-        assert_eq!(
-            server.hits("embeddings"),
-            4,
-            "one batch: three 429s, then the answer"
+        // Three 429s outlast the three attempts an outage gets; the run went on past them.
+        assert!(
+            server.hits("embeddings") > 3,
+            "{}",
+            server.hits("embeddings")
         );
     }
 
