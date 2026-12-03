@@ -71,10 +71,56 @@ pub(crate) async fn serve_failing(status: u16) -> FakeServer {
 /// A server that answers `answered` requests to each path and then every one after with
 /// `status` — an outage that starts mid-run.
 pub(crate) async fn serve_failing_after(answered: usize, status: u16) -> FakeServer {
-    serve_with(0, Some((answered, status))).await
+    serve_with(0, Some(Trouble::After { answered, status })).await
 }
 
-async fn serve_with(salt: u64, failing: Option<(usize, u16)>) -> FakeServer {
+/// A server that answers the first `times` requests to each path with a 429 saying, the
+/// way OpenRouter says it, to retry after `retry_after_secs` — and answers every one after.
+pub(crate) async fn serve_rate_limited(times: usize, retry_after_secs: u64) -> FakeServer {
+    serve_with(
+        0,
+        Some(Trouble::RateLimited {
+            times,
+            retry_after_secs,
+        }),
+    )
+    .await
+}
+
+/// What a fake server answers in place of the model.
+#[derive(Clone, Copy)]
+enum Trouble {
+    /// `answered` requests to each path are answered, and every one after gets `status`.
+    After { answered: usize, status: u16 },
+    /// The first `times` requests to each path get a 429 with OpenRouter's body.
+    RateLimited { times: usize, retry_after_secs: u64 },
+}
+
+impl Trouble {
+    /// The status and body for the `nth` request to a path, or `None` to answer it.
+    fn answer(self, nth: usize) -> Option<(u16, String)> {
+        match self {
+            Self::After { answered, status } if nth > answered => {
+                Some((status, json!({"error": "unavailable"}).to_string()))
+            }
+            Self::RateLimited {
+                times,
+                retry_after_secs,
+            } if nth <= times => Some((
+                429,
+                json!({"error": {
+                    "message": "You exceeded your rate limits",
+                    "code": 429,
+                    "metadata": {"retry_after_seconds": retry_after_secs},
+                }})
+                .to_string(),
+            )),
+            _ => None,
+        }
+    }
+}
+
+async fn serve_with(salt: u64, trouble: Option<Trouble>) -> FakeServer {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     let hits: Arc<Mutex<HashMap<String, usize>>> = Arc::default();
@@ -96,11 +142,8 @@ async fn serve_with(salt: u64, failing: Option<(usize, u16)>) -> FakeServer {
                     *count += 1;
                     *count
                 };
-                let failing = failing
-                    .filter(|&(answered, _)| nth > answered)
-                    .map(|(_, status)| status);
-                let (status, answer) = match (failing, path.as_str()) {
-                    (Some(status), _) => (status, json!({"error": "unavailable"}).to_string()),
+                let (status, answer) = match (trouble.and_then(|t| t.answer(nth)), path.as_str()) {
+                    (Some(trouble), _) => trouble,
                     (None, "embeddings") => (200, embeddings(&body, salt)),
                     (None, "rerank") => (200, rerank(&body)),
                     (None, "audio/transcriptions") => (200, transcription(&body)),

@@ -45,9 +45,16 @@ the final logits — is the server's to apply. Only the order of the scores is r
 
 Some failures are about the server, and every later request would meet them too: nothing
 listening, a refused key, a 404 — the server does not serve that path — a transcription
-answer without timed segments, and a server still answering 5xx or 429 after three attempts
-a few seconds apart. Those end the stage, rather than skipping a corpus one chunk at a time
-for hours; the next run resumes where it stopped.
+answer without timed segments, and a server still answering 5xx after three attempts a few
+seconds apart. Those end the stage, rather than skipping a corpus one chunk at a time for
+hours; the next run resumes where it stopped.
+
+A 429 is neither. The server is up and the input is fine; it only wants fewer requests. So
+every request on the client pauses for as long as the server says — the `Retry-After`
+header, or OpenRouter's `retry_after_seconds` — and is sent again, for as long as it takes.
+A pause that ends in another 429 makes the next one twice as long, up to five minutes, and
+each answer shortens it again: OpenRouter relays "retry after 1 sec" for token quotas that
+take minutes to refill. A cancel does not wait for the pause.
 
 Others may be about the input. Any other 4xx is not retried; a timeout or a dropped
 connection is retried twice; a response that fails verification is not retried. An

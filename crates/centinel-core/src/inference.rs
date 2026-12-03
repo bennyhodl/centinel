@@ -28,24 +28,39 @@
 //! ## A failure about the server ends a stage; one about the input skips it
 //!
 //! A server that is not listening, refuses the key, does not serve the path, or is still
-//! answering 5xx or 429 after three attempts will treat every later request the same way.
-//! Those are [`Fatal`], and a stage stops on them rather than skipping a corpus one chunk at
-//! a time for hours — the next run resumes where it stopped. A request the server refuses
+//! answering 5xx after three attempts will treat every later request the same way. Those
+//! are [`Fatal`], and a stage stops on them rather than skipping a corpus one chunk at a
+//! time for hours — the next run resumes where it stopped. A request the server refuses
 //! on its merits (any other 4xx) is not retried, and a timeout or a dropped connection is
 //! retried and then handed back: both may be about *this* input, so the caller splits the
 //! batch to find the chunk. A response that fails verification goes straight back the same
 //! way — it is the caller's to check, not this module's.
+//!
+//! ## A 429 is the server's pace, and it is waited out
+//!
+//! A rate limit is neither: the server is up and the input is fine, it only wants fewer
+//! requests. So a 429 is never a failure. Every request on the client pauses until the
+//! server's stated wait has passed, and the request is sent again, for as long as it takes.
+//! When a pause was not long enough, the next one doubles, up to [`PACE_CEILING`]. An
+//! answer shortens it again. That is how the client learns a quota the server
+//! understates: OpenRouter relays "retry after 1 sec" for a token quota that takes
+//! minutes to refill.
 
 use std::time::Duration;
 
 use crate::config::InferenceConfig;
 
-/// Attempts per request. The first is the request; the rest cover a 429 or a wobble on
-/// the wire, the pause doubling each time.
+/// Attempts per request. The first is the request; the rest cover a 5xx or a wobble on
+/// the wire, the pause doubling each time. A 429 does not spend one.
 const ATTEMPTS: u32 = 3;
 
-/// The first retry pause. Doubles per attempt.
+/// The first retry pause, and the first pause for a 429 that states no wait. Doubles per
+/// attempt.
 const BACKOFF: Duration = Duration::from_secs(1);
+
+/// The longest pause the client chooses for a rate limit. A server that asks for longer
+/// gets what it asked for.
+const PACE_CEILING: Duration = Duration::from_secs(300);
 
 /// How long a connection may take to open. A server on this machine answers in
 /// microseconds and one across a network in milliseconds; past this it is not there.
@@ -296,6 +311,7 @@ pub struct Client {
     pub endpoint: Endpoint,
     http: reqwest::Client,
     key: Option<String>,
+    pace: Pace,
 }
 
 impl std::fmt::Debug for Client {
@@ -344,6 +360,7 @@ impl Client {
             endpoint,
             http,
             key,
+            pace: Pace::default(),
         })
     }
 
@@ -378,41 +395,49 @@ impl Client {
         .await
     }
 
-    /// One request, attempted up to [`ATTEMPTS`] times. `request` builds it afresh each time.
+    /// One request, attempted up to [`ATTEMPTS`] times and through any number of rate
+    /// limits. `request` builds it afresh each time.
     async fn retried<F, Fut>(&self, request: F) -> anyhow::Result<Vec<u8>>
     where
         F: Fn() -> Fut,
         Fut: std::future::Future<Output = anyhow::Result<reqwest::RequestBuilder>>,
     {
-        let mut last = None;
-        for attempt in 0..ATTEMPTS {
-            if attempt > 0 {
-                tokio::time::sleep(BACKOFF * 2u32.pow(attempt - 1)).await;
-            }
-            match self.send(request().await?).await {
-                Ok(bytes) => return Ok(bytes),
+        let mut failures = 0;
+        loop {
+            self.pace.ready().await;
+            let failure = match self.send(request().await?).await {
+                Ok(bytes) => {
+                    self.pace.answered();
+                    return Ok(bytes);
+                }
+                Err(Attempt::RateLimited { line, retry_after }) => {
+                    self.pace.limited(&line, retry_after);
+                    continue;
+                }
                 Err(failure @ (Attempt::Fatal(_) | Attempt::Refused(_))) => {
                     return Err(failure.into_error());
                 }
-                Err(failure) => {
-                    tracing::debug!(attempt, error = %failure.message(), "inference request failed");
-                    last = Some(failure);
-                }
+                Err(failure) => failure,
+            };
+            failures += 1;
+            if failures == ATTEMPTS {
+                return Err(match failure {
+                    // Three answers of "not now" in seven seconds is a server that is down
+                    // or overloaded, and every later request would get the same.
+                    Attempt::Unavailable(line) => Fatal(format!(
+                        "{line} — still failing after {ATTEMPTS} attempts; stopping here, and \
+                         the next run resumes"
+                    ))
+                    .into(),
+                    other => other.into_error().context(format!(
+                        "{} did not take the request after {ATTEMPTS} attempts",
+                        self.endpoint.base_url
+                    )),
+                });
             }
+            tracing::debug!(failures, error = %failure.message(), "inference request failed");
+            tokio::time::sleep(BACKOFF * 2u32.pow(failures - 1)).await;
         }
-        Err(match last.expect("ATTEMPTS is nonzero") {
-            // Three answers of "not now" in seven seconds is a server that is down or
-            // overloaded, and every later request would get the same.
-            Attempt::Unavailable(line) => Fatal(format!(
-                "{line} — still failing after {ATTEMPTS} attempts; stopping here, and the next \
-                 run resumes"
-            ))
-            .into(),
-            other => other.into_error().context(format!(
-                "{} did not take the request after {ATTEMPTS} attempts",
-                self.endpoint.base_url
-            )),
-        })
     }
 
     /// One HTTP exchange: the raw response body, or which kind of no.
@@ -434,6 +459,11 @@ impl Client {
         })?;
 
         let status = response.status();
+        let retry_after_header = response
+            .headers()
+            .get(reqwest::header::RETRY_AFTER)
+            .and_then(|value| value.to_str().ok())
+            .and_then(|value| value.trim().parse::<f64>().ok());
         let bytes = response.bytes().await.map_err(|e| {
             Attempt::Transient(format!("reading {}'s response: {e}", self.endpoint.host()))
         })?;
@@ -460,12 +490,90 @@ impl Client {
                 self.endpoint.base_url,
                 self.endpoint.capability.path()
             )),
-            reqwest::StatusCode::TOO_MANY_REQUESTS => Attempt::Unavailable(line),
+            reqwest::StatusCode::TOO_MANY_REQUESTS => Attempt::RateLimited {
+                line,
+                retry_after: retry_after(retry_after_header, &bytes),
+            },
             status if status.is_server_error() => Attempt::Unavailable(line),
             // Any other 4xx is the server refusing *this* request — an input too long, a
             // body it cannot parse. Sent again it is refused again.
             _ => Attempt::Refused(line),
         })
+    }
+}
+
+/// How long a 429 asked the client to wait: the `Retry-After` header in seconds, else
+/// OpenRouter's `error.metadata.retry_after_seconds`, which carries the provider's wait
+/// in the body when the header does not.
+fn retry_after(header: Option<f64>, body: &[u8]) -> Option<Duration> {
+    let body = || {
+        serde_json::from_slice::<serde_json::Value>(body)
+            .ok()?
+            .pointer("/error/metadata/retry_after_seconds")?
+            .as_f64()
+    };
+    header
+        .or_else(body)
+        .and_then(|secs| Duration::try_from_secs_f64(secs).ok())
+}
+
+/// A server's rate limit, as one client has learned it. Shared by every request in flight
+/// on the client, so one 429 pauses them all rather than each finding the limit for itself.
+#[derive(Debug, Default)]
+struct Pace(std::sync::Mutex<PaceState>);
+
+#[derive(Debug, Default)]
+struct PaceState {
+    /// When requests may be sent again.
+    until: Option<tokio::time::Instant>,
+    /// Pauses that ended in another 429, less one per answer since. Sets the next pause.
+    strikes: u32,
+}
+
+impl Pace {
+    fn state(&self) -> std::sync::MutexGuard<'_, PaceState> {
+        self.0.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Returns once no pause is running — looked at again on waking, since a 429 that
+    /// landed meanwhile may have set a longer one.
+    async fn ready(&self) {
+        loop {
+            let until = self.state().until;
+            match until {
+                Some(until) if until > tokio::time::Instant::now() => {
+                    tokio::time::sleep_until(until).await;
+                }
+                _ => return,
+            }
+        }
+    }
+
+    /// A 429. A request that was already in flight when a pause began joins that pause; one
+    /// sent after it ended starts the next, twice as long, and never shorter than the
+    /// server asked.
+    fn limited(&self, line: &str, retry_after: Option<Duration>) {
+        let now = tokio::time::Instant::now();
+        let mut state = self.state();
+        if state.until.is_some_and(|until| until > now) {
+            return;
+        }
+        let learned = BACKOFF
+            .saturating_mul(2u32.saturating_pow(state.strikes))
+            .min(PACE_CEILING);
+        state.strikes = state.strikes.saturating_add(1);
+        let wait = retry_after.map_or(learned, |asked| asked.max(learned));
+        state.until = Some(now + wait);
+        tracing::warn!(
+            "{line} — rate-limited; every request waits {:.0}s, then sends again",
+            wait.as_secs_f64()
+        );
+    }
+
+    /// An answer: the limit has room, so the next pause, if one comes, is shorter.
+    fn answered(&self) {
+        let mut state = self.state();
+        state.strikes = state.strikes.saturating_sub(1);
     }
 }
 
@@ -476,6 +584,11 @@ enum Attempt {
     Fatal(String),
     /// The server is down or overloaded: retried, and [`Fatal`] if it stays that way.
     Unavailable(String),
+    /// A 429: the server's pace. Sent again after [`Pace`]'s pause, without end.
+    RateLimited {
+        line: String,
+        retry_after: Option<Duration>,
+    },
     /// A timeout or a dropped connection — the server, or this input. Retried, then handed
     /// back for the caller to split.
     Transient(String),
@@ -487,6 +600,7 @@ impl Attempt {
     fn message(&self) -> &str {
         match self {
             Self::Fatal(m) | Self::Unavailable(m) | Self::Transient(m) | Self::Refused(m) => m,
+            Self::RateLimited { line, .. } => line,
         }
     }
 
@@ -593,6 +707,41 @@ mod tests {
             "a fatal failure is not retried"
         );
         assert!(format!("{err:#}").contains("embed server"), "{err:#}");
+    }
+
+    /// A 429 is waited out, past the three attempts an outage gets: three in a row cost
+    /// pauses of 1, 2 and 4 seconds — the server's one-second hint, doubled each time it
+    /// proved too short — and the fourth request is answered.
+    #[tokio::test]
+    async fn a_rate_limit_is_waited_out_and_each_short_pause_doubles() {
+        let server = fake::serve_rate_limited(3, 1).await;
+        let client =
+            Client::new(server.endpoint(Capability::Embed), Duration::from_secs(5)).unwrap();
+        let started = std::time::Instant::now();
+        let bytes = client
+            .post_json(&serde_json::json!({"model": "fake-embed", "input": ["water"]}))
+            .await
+            .unwrap();
+        assert!(serde_json::from_slice::<serde_json::Value>(&bytes).is_ok());
+        assert_eq!(server.hits("embeddings"), 4);
+        assert!(
+            started.elapsed() >= Duration::from_secs(7),
+            "{:?}: the pauses did not double",
+            started.elapsed()
+        );
+    }
+
+    #[test]
+    fn a_429_says_how_long_in_its_header_or_its_body() {
+        let openrouter = br#"{"error":{"code":429,"metadata":{"retry_after_seconds":3}}}"#;
+        assert_eq!(retry_after(None, openrouter), Some(Duration::from_secs(3)));
+        assert_eq!(
+            retry_after(Some(7.0), openrouter),
+            Some(Duration::from_secs(7)),
+            "the header is the HTTP spec's answer, and outranks the body"
+        );
+        assert_eq!(retry_after(None, b"slow down"), None);
+        assert_eq!(retry_after(Some(-1.0), b""), None);
     }
 
     #[test]

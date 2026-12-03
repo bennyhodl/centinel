@@ -374,11 +374,13 @@ one plain CPU binary per platform (`centinel-aarch64-apple-darwin`,
 `centinel-aarch64-unknown-linux-gnu`).
 
 **One failure ends a stage; the rest skip a chunk.** All three go through one HTTP
-client: three attempts, the pause doubling from one second, which covers a 429 or a
-wobble on the wire. A server that is not listening, a 401 or 403, a 404, a transcription
-answer with no timed segments, or 5xx and 429 that outlast the attempts will be answered
-the same way by every later request, so those are `Fatal` and stop the stage rather than
-skipping a corpus one chunk at a time for hours. Any other 4xx is not retried; a timeout is
+client: three attempts, the pause doubling from one second, which covers a 5xx or a
+wobble on the wire. A 429 spends no attempt: every request on the client pauses as long as
+the server asks, doubling when that was not enough, and sends again until it is answered.
+A server that is not listening, a 401 or 403, a 404, a transcription answer with no timed
+segments, or 5xx that outlasts the attempts will be answered the same way by every later
+request, so those are `Fatal` and stop the stage rather than skipping a corpus one chunk
+at a time for hours. Any other 4xx is not retried; a timeout is
 retried; neither is fatal, and like a response that fails verification each is left to the
 caller, which splits the batch to find the chunk.
 
