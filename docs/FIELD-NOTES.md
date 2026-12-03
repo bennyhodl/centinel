@@ -1919,6 +1919,12 @@ the memory blocks the VM was given.)*
   the request after 1 sec") and embed's three attempts are spent before a token quota
   refills. A 429 with a stated wait should be waited out, a few times, before the run
   stops; it is the provider's pace, not a fault.
+  - 2026-12-03, v0.45.1 (#121 waits it out): the box's `needs-you` embed stalled at 99% of
+    slice 2/16 from 08:54Z. Nebius, behind OpenRouter, said "retry after 1–2 sec" and kept
+    refusing; the doubled pause sat at its 300 s ceiling, one request every five minutes
+    was refused too, three batches got through in 6½ hours, and the run page showed none
+    of it. Fix on `fix/inference-429-probe`: follow the stated wait plus jitter, one probe
+    per pause, strikes cleared on an answer, the pause told to the run's progress.
 - **`chunks.lance.pre-lance14` is 31 GB on disk** beside the live 31 GB table, the copy kept
   for the Lance 14 upgrade. Ben's to delete once the new table has been read back.
 
