@@ -1,7 +1,9 @@
 # The server
 
 `centinel serve` answers the workspace page at `/web`, MCP at `/mcp`, and the ops API, all
-on one port, and fires the configured [schedules](schedules.md).
+on one port, and fires the configured [schedules](schedules.md). With a `[cleanup]` block
+in the config it also runs [`centinel cleanup`](../use/rolodex.md#what-is-not-a-name) on that
+block's cron, whether or not a schedule ran.
 
 ```bash
 centinel serve                     # in this terminal, on http://127.0.0.1:8787

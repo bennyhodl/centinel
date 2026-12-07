@@ -49,6 +49,7 @@ pub mod html;
 pub mod icons;
 pub mod index;
 pub mod inference;
+pub(crate) mod jev;
 pub mod jobs;
 pub mod journal;
 pub mod materialize;

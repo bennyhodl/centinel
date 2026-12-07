@@ -55,6 +55,10 @@ so it is derived the same way. See [Rolodex](../use/rolodex.md).
 **Rolodex entry** — a name as written, not a person. Two people who share a spelling share
 an entry, and the pages that named each are what tell them apart.
 
+**Verdict** (Rolodex) — Jev's answer to whether an entry is a person's name, kept in
+`rolodex/verdicts.jsonl`. An entry judged not a name is left out of the Rolodex; its
+mentions stay on the ledger. See [What is not a name](../use/rolodex.md#what-is-not-a-name).
+
 **Standing** — whether a crumb still wants a person: open, `ignored`, or `already a
 source`. Already a source beats already refused, because a host that became a Source is
 answered by the corpus and an old refusal on it is stale rather than binding.

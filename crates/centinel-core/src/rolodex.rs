@@ -30,6 +30,12 @@
 //! stamped with the ledger it was read from — the same bargain as
 //! [`crate::graph::Linkage`], for the same reason: the ledger changes once a run, and the
 //! Rolodex page asks far more often than that. Derived, and safe to delete.
+//!
+//! ## Less what is not a name
+//!
+//! The test of a name is a shape and a word list, and a site's menu passes it: `Media Kit`
+//! holds `Kit`. [`cleanup`] asks Jev about each entry once and keeps the answer; the
+//! Rolodex leaves out every entry it said is not a person's name.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::PathBuf;
@@ -42,6 +48,8 @@ use crate::crumbs::{Ledger, LedgerStamp, Recorded};
 use crate::domain::SourceId;
 use crate::html::Link;
 use crate::store::Store;
+
+pub mod cleanup;
 
 /// Pages named per source on an entry before the rest are counted.
 pub const MAX_PAGES: usize = 24;
@@ -1009,7 +1017,11 @@ pub struct Rolodex {
     pub people: Vec<Person>,
 }
 
-type RolodexStamp = Vec<(String, LedgerStamp, BTreeMap<String, u64>)>;
+/// Each source's ledger and log, and the verdicts file.
+type RolodexStamp = (
+    Vec<(String, LedgerStamp, BTreeMap<String, u64>)>,
+    Option<(u64, std::time::SystemTime)>,
+);
 type RolodexCacheMap = HashMap<(PathBuf, Option<String>), (RolodexStamp, Rolodex)>;
 
 static ROLODEX_CACHE: LazyLock<Mutex<RolodexCacheMap>> =
@@ -1023,13 +1035,17 @@ impl Rolodex {
             Some(id) => vec![catalog.require(id).await?],
             None => catalog.list().await?,
         };
-        let mut stamp: RolodexStamp = Vec::with_capacity(selected.len());
+        let mut ledgers = Vec::with_capacity(selected.len());
         for src in &selected {
             let id = SourceId::new(src.id.clone())?;
             let ledger_stamp = Ledger::new(store, id.clone()).stamp().await?;
             let log_sizes = store.log_sizes(&id).await?;
-            stamp.push((src.id.clone(), ledger_stamp, log_sizes));
+            ledgers.push((src.id.clone(), ledger_stamp, log_sizes));
         }
+        let verdicts_stamp = std::fs::metadata(store.rolodex_verdicts_path())
+            .ok()
+            .and_then(|m| Some((m.len(), m.modified().ok()?)));
+        let stamp: RolodexStamp = (ledgers, verdicts_stamp);
         let cache_key = (store.root().to_path_buf(), source.map(str::to_owned));
         if let Some((_, cached)) = ROLODEX_CACHE
             .lock()
@@ -1060,6 +1076,17 @@ impl Rolodex {
             }
             out.sources.push(source.id);
         }
+        // What Jev said is not a name is left out. An address or account linked under it
+        // is still somebody's, so it is counted with the ones linked under no name.
+        let verdicts = cleanup::Verdicts::read(store)?;
+        people.retain(|key, person| {
+            let keep = !verdicts.is_not_a_name(key);
+            if !keep {
+                unnamed.extend(person.emails.keys().cloned());
+                unnamed.extend(person.profiles.keys().cloned());
+            }
+            keep
+        });
         out.unnamed = unnamed.len();
         out.people = people.into_values().collect();
         out.people

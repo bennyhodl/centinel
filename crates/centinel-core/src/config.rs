@@ -132,6 +132,14 @@ pub struct Config {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub classify: Option<ClassifyConfig>,
 
+    /// `[cleanup]` — lets `centinel serve` run `centinel cleanup` on its own.
+    ///
+    /// Absent, nothing is cleaned unless a person runs the command: a pass sends text to
+    /// Jev, and the authority to do that unattended comes from this file, which only the
+    /// operator writes — the same bargain as `[[schedule]]`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cleanup: Option<CleanupConfig>,
+
     /// `[resources]` — what this machine lets a run hold. See [`crate::memory`].
     #[serde(default)]
     pub resources: ResourcesConfig,
@@ -170,6 +178,30 @@ pub struct ClassifyConfig {
     /// Documents in flight to Jev at once. Eight unless set; at most thirty-two.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub concurrency: Option<usize>,
+}
+
+/// The `[cleanup]` block: what `centinel serve` asks, and when.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CleanupConfig {
+    /// The Jev model asked, such as `jev-1.13.0`.
+    pub model: String,
+
+    /// When `serve` runs it: a 5-field cron in the host's zone. Daily at 04:00 unless set.
+    /// Each pass asks only about what was collected since the last, so the cadence is how
+    /// long a new menu item can sit in the Rolodex, not how much is spent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cron: Option<String>,
+}
+
+impl CleanupConfig {
+    pub const DEFAULT_CRON: &str = "0 4 * * *";
+
+    /// The cadence, parsed: a block whose cron does not parse refuses to serve.
+    pub fn cron(&self) -> anyhow::Result<crate::schedule::Cron> {
+        let expression = self.cron.as_deref().unwrap_or(Self::DEFAULT_CRON);
+        crate::schedule::Cron::parse(expression).map_err(|e| anyhow::anyhow!("[cleanup] cron: {e}"))
+    }
 }
 
 /// The `[resources]` block: what this machine lets a run hold.
@@ -1245,6 +1277,13 @@ model = "whisper-large-v3-turbo"
 # api.typesafe.ai only when a person starts it, and $TYPESAFE_API_KEY must be set.
 #   [classify]
 #   model = "jev-1.13.0"
+
+# Lets `centinel serve` run `centinel cleanup` on its own: Jev is asked whether each new
+# Rolodex entry is a person's name, and the ones that are not are left out. Absent, only
+# a person running the command sends anything. $TYPESAFE_API_KEY must be set.
+#   [cleanup]
+#   model = "jev-1.13.0"
+#   cron = "0 4 * * *"   # the default: daily at 04:00, host time
 
 # A cadence `centinel serve` fires `centinel run` on. Here rather than in the store, so
 # a store handed to someone else collects nothing on its own.

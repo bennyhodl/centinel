@@ -57,6 +57,7 @@ never calls it: text leaves the machine only when a person starts a classifier r
 | `investigate` | Ask the registry what it makes of an address. Nothing is stored. |
 | `crumbs` | The off-host hosts this corpus links to, and the rulings on them. |
 | `rolodex` | The people this corpus names by linking to them, and with `show`, every source a name comes up in. |
+| `cleanup` | Leave out Rolodex entries Jev says are not names, asking only about ones not yet judged. *(operator)* |
 | `schedules` | Show configured schedules, when each next fires, and how the last one went. |
 | `history` | Show what scheduled and manual runs did, newest first. |
 

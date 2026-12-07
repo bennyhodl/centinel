@@ -130,6 +130,7 @@ type Segment = { label: string; figures: Figures; color: string }
 const ink = (percent: number) => `color-mix(in oklab, var(--foreground) ${percent}%, var(--background))`
 const stageSegments = (byStage: Record<SpendStage, Figures>): Segment[] => [
   { label: STAGES.classify, figures: byStage.classify, color: ink(100) },
+  { label: STAGES.cleanup, figures: byStage.cleanup, color: ink(80) },
   { label: STAGES.embed, figures: byStage.embed, color: ink(60) },
   { label: STAGES.query, figures: byStage.query, color: ink(30) },
 ]

@@ -87,7 +87,7 @@ export function merge(buckets: SpendBucket[], window: Window): Merged {
   const models = new Map<string, ModelTotals>()
   const periods = new Map(window.periods.map(period => [period, { period, ...zero(), byModel: new Map<string, Figures>() }]))
   const byProvider: Record<SpendProvider, Figures> = { jev: zero(), open_router: zero(), local: zero() }
-  const byStage: Record<SpendStage, Figures> = { classify: zero(), embed: zero(), query: zero() }
+  const byStage: Record<SpendStage, Figures> = { classify: zero(), embed: zero(), query: zero(), cleanup: zero() }
 
   for (const bucket of buckets) {
     const period = periods.get(periodOf(bucket.hour, window.resolution))
@@ -102,7 +102,7 @@ export function merge(buckets: SpendBucket[], window: Window): Merged {
     add(byStage[bucket.stage], bucket)
     let model = models.get(bucket.model)
     if (!model) {
-      model = { model: bucket.model, provider: bucket.provider, ...zero(), inputTokens: 0, outputTokens: 0, byStage: { classify: zero(), embed: zero(), query: zero() }, costShare: 0, tokenShare: 0 }
+      model = { model: bucket.model, provider: bucket.provider, ...zero(), inputTokens: 0, outputTokens: 0, byStage: { classify: zero(), embed: zero(), query: zero(), cleanup: zero() }, costShare: 0, tokenShare: 0 }
       models.set(bucket.model, model)
     }
     add(model, bucket)
@@ -134,7 +134,7 @@ export const PROVIDERS: Record<SpendProvider, { label: string; hue: string }> = 
   local: { label: 'Local', hue: 'var(--moss)' },
 }
 
-export const STAGES: Record<SpendStage, string> = { classify: 'Classify', embed: 'Embed', query: 'Search' }
+export const STAGES: Record<SpendStage, string> = { classify: 'Classify', embed: 'Embed', query: 'Search', cleanup: 'Cleanup' }
 
 /**
  * A colour per model: its provider's hue, a lighter shade for each further model of the

@@ -935,7 +935,7 @@ export const api = {
 /** Who ran a model: TypeSafe's Jev, OpenRouter, or weights on this machine. */
 export type SpendProvider = 'jev' | 'open_router' | 'local'
 /** What a call was for. */
-export type SpendStage = 'classify' | 'embed' | 'query'
+export type SpendStage = 'classify' | 'embed' | 'query' | 'cleanup'
 
 /** One model's calls for one stage in one UTC hour. */
 export type SpendBucket = {
