@@ -89,6 +89,41 @@ naming only such a person is not kept.
 An address or a handle whose link text is not a name — "Email", "Facebook" — is kept, under
 no name, and counted at the foot of the list.
 
+## What is not a name
+
+The test above is a shape and a word list, and a site's menu can pass it. `Media Kit` holds
+`Kit`, `Job Opportunities` holds `Job`, `Sunrise St. Pete` holds `Pete`: each is somebody's
+first name. A word list cannot tell those from people without growing by one city's menu at
+a time, so a model is asked instead.
+
+```bash
+centinel cleanup                     # ask Jev about every entry with no verdict yet
+centinel cleanup --model jev-1.13.0
+```
+
+Jev is asked, once per entry, whether the link text is a specific person's name, and is
+shown where the links point. Below even odds, the entry is left out of the list, the graph
+and `show`. An address or account linked under it is counted with the ones linked under no
+name.
+
+- **A verdict, not a deletion.** The answer is kept in `rolodex/verdicts.jsonl`. The
+  mentions stay on the ledger, because they are re-read from the page by every
+  `crumbs --rescan` and a deleted one would come back. A wrong answer is a line to change.
+- **Each entry once.** A pass asks only entries with no verdict, so the first one asks every
+  entry and each one after asks only the names collected since, whatever collected them —
+  `run`, `collect`, or the web. Each request is on the spend page as **Cleanup**.
+- **Nothing leaves the machine unasked.** Running the command asks. `centinel serve` runs it
+  on its own only when `centinel.toml` says so:
+
+```toml
+[cleanup]
+model = "jev-1.13.0"
+cron = "0 4 * * *"   # the default: daily at 04:00, host time
+```
+
+$TYPESAFE_API_KEY must be set either way. The cron sets how long a new menu item can sit in
+the list, not how much is spent: a pass with nothing new to ask sends nothing.
+
 ## A name, not a person
 
 An entry is **a name as written**. Two Jane Does in two cities are one entry, and

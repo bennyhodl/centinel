@@ -13,6 +13,7 @@
   centinel.db                    DERIVED  SQLite metadata + FTS5   — the BM25 arm
   chunks.lance/                  DERIVED  LanceDB chunk vectors    — the vector arm
   workspace/workspace.db         TRUTH    classifier runs, answers, reviews, a person's overrides
+  rolodex/verdicts.jsonl         TRUTH    Jev's answer to whether each Rolodex entry is a person's name
   spend/YYYY-MM.jsonl            TRUTH    every model call, its tokens, and what it cost that day
   run.lock                       RUNTIME  the collection run or maintenance job holding the lane
   jobs/<job>.json, .stop         RUNTIME  each job any process is running or just finished, and a request that it stop

@@ -11,6 +11,7 @@ mod access;
 #[cfg(unix)]
 mod allocator;
 mod bundle;
+mod cleanup;
 mod gateway;
 mod http;
 mod lane;
@@ -477,6 +478,9 @@ async fn serve(ctx: Arc<Ctx>, bind: &str, matches: &clap::ArgMatches) -> Result<
         install_reload_handler(reload_tx);
         (Some(armed), schedules)
     };
+    // Not `--no-schedule`'s: that stops the server collecting from the world, and a
+    // cleanup pass never touches a city's site.
+    let cleaning = cleanup::spawn(Arc::clone(&ctx), config)?;
 
     let listener = http::listen(bind).await?;
     let local = listener.local_addr()?;
@@ -502,6 +506,9 @@ async fn serve(ctx: Arc<Ctx>, bind: &str, matches: &clap::ArgMatches) -> Result<
     // boundary and the scheduler is given time to write its `interrupted` record. Nothing
     // is lost by stopping there: every stage computes its work list as a subtraction, so
     // the next fire resumes from what the log says.
+    if let Some(task) = cleaning {
+        task.abort();
+    }
     if let Some((canceller, thread)) = armed {
         tracing::info!("stopping the scheduler");
         canceller.cancel();

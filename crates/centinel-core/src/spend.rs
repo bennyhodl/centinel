@@ -81,6 +81,8 @@ pub enum Stage {
     Embed,
     /// A search query embedded.
     Query,
+    /// A Rolodex entry asked whether it is a person's name.
+    Cleanup,
 }
 
 /// One request.

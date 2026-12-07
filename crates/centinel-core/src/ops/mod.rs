@@ -18,6 +18,7 @@
 mod build_index;
 mod check;
 mod classify;
+mod cleanup;
 mod collect;
 mod crumbs;
 mod discover;
@@ -55,6 +56,7 @@ pub use rolodex::{Listed, PersonArgs, RolodexAction, RolodexArgs, RolodexReport,
 
 pub use build_index::{IndexArgs, IndexReport, index};
 pub use classify::{ClassifyArgs, ClassifyFailure, ClassifyReport, classify};
+pub use cleanup::{CleanupArgs, CleanupReport, cleanup};
 pub use collect::{CollectArgs, CollectFailure, CollectReport, collect};
 pub use crumbs::{CrumbsAction, CrumbsArgs, CrumbsReport, RuleArgs, ShowArgs, crumbs};
 pub use discover::{DiscoverArgs, DiscoverReport, discover};

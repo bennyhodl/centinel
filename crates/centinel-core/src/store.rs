@@ -7,6 +7,7 @@
 //!   log/<source>/source.toml   TRUTH    what the source is, and the only list of sources
 //!   runs/YYYY-MM.jsonl         TRUTH    what this machine attempted
 //!   decisions.jsonl            TRUTH    what the operator decided
+//!   rolodex/verdicts.jsonl     TRUTH    Jev's answer to whether each Rolodex entry is a name
 //!   workspace/questions.jsonl  TRUTH    saved classifier question sets
 //!   workspace/workspace.db     TRUTH    classifier runs, answers, reviews, usage overrides
 //!   workspace/vectors.lock     RUNTIME  the one writer of chunks.lance at a time
@@ -413,6 +414,13 @@ impl Store {
     /// harder to read than the one file.
     pub fn decisions_path(&self) -> PathBuf {
         self.root.join("decisions.jsonl")
+    }
+
+    /// `rolodex/verdicts.jsonl` — Jev's answer, per Rolodex entry, to whether it is a
+    /// person's name. **Truth**: a model call no replay recovers for free. See
+    /// [`crate::rolodex::cleanup`].
+    pub fn rolodex_verdicts_path(&self) -> PathBuf {
+        self.root.join("rolodex").join("verdicts.jsonl")
     }
 
     /// `workspace/` — durable classifier state. None of it belongs in the disposable

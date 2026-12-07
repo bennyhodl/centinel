@@ -518,6 +518,76 @@ mod tests {
         );
     }
 
+    /// The names the Rolodex lists, most-named first.
+    async fn listed(ctx: &Ctx) -> Vec<String> {
+        let RolodexReport::List { people, .. } =
+            rolodex(ctx, RolodexArgs::default()).await.unwrap()
+        else {
+            panic!("expected a list")
+        };
+        people.into_iter().map(|p| p.name).collect()
+    }
+
+    /// What Jev says is not a person's name leaves the Rolodex, the spend is on the
+    /// ledger, and a later pass asks only about the names collected since.
+    #[tokio::test]
+    async fn a_cleanup_leaves_out_what_is_not_a_name_and_asks_each_entry_once() {
+        use crate::rolodex::cleanup::clean;
+        let (_d, ctx) = ctx().await;
+        let jev = crate::jev::Jev::new(
+            "test-key".into(),
+            crate::workspace::fake_jev::fake_jev().await,
+        )
+        .unwrap();
+        let (progress, cancel) = (Progress::none(), Cancel::none());
+        let pass = || clean(&ctx.store, &jev, "jev-test", &progress, &cancel);
+
+        // Both pass the shape, `Kit` being a given name. The fake Jev says no to any text
+        // holding MENU, which here is where the menu item points.
+        collected(
+            &ctx,
+            "https://www.tampa.gov/council",
+            r#"<a href="mailto:lviera@tampagov.net">Luis Viera</a>
+               <a href="/MENU/media-kit">Media Kit</a>"#,
+        )
+        .await;
+        assert_eq!(listed(&ctx).await, ["Luis Viera", "Media Kit"]);
+
+        let first = pass().await.unwrap();
+        assert_eq!(
+            (first.asked, first.removed, first.kept, first.failed),
+            (2, 1, 1, 0)
+        );
+        assert_eq!(listed(&ctx).await, ["Luis Viera"]);
+
+        let idle = pass().await.unwrap();
+        assert_eq!(idle.asked, 0, "every entry already has a verdict");
+
+        collected(
+            &ctx,
+            "https://www.tampa.gov/staff",
+            r#"<a href="/staff/jane-doe">Jane Doe</a>"#,
+        )
+        .await;
+        let later = pass().await.unwrap();
+        assert_eq!(
+            (later.asked, later.kept),
+            (1, 1),
+            "only the new name is asked"
+        );
+        assert_eq!(listed(&ctx).await, ["Jane Doe", "Luis Viera"]);
+
+        let spent = crate::spend::Ledger::new(&ctx.store)
+            .read(jiff::Timestamp::UNIX_EPOCH)
+            .unwrap();
+        assert_eq!(spent.len(), 3, "one request per entry asked");
+        assert!(
+            spent
+                .iter()
+                .all(|s| s.stage == crate::spend::Stage::Cleanup)
+        );
+    }
+
     /// A page in the log with no ledger row — collected before the ledger, or ingested —
     /// is a page nobody has read for names. It is counted, so an old corpus does not read
     /// as a corpus of nobody, and a rescan reads it.

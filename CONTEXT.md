@@ -97,6 +97,13 @@ because merging people on anything fuzzier is identity resolution, and a wrong m
 corrupts the record quietly. The entry carries the sources and pages that named it, which
 is what lets a person tell two people apart.
 
+**Rolodex verdict** — Jev's answer, once per entry, to whether it is a person's name, kept
+in `rolodex/verdicts.jsonl`. *Why it matters:* the test of a name is a shape and a word
+list, and a menu passes it (`Media Kit` holds `Kit`). The answer, not a deletion, is what
+takes an entry out: mentions are re-derived by every `crumbs --rescan`, and a deleted one
+would come back. A cleanup pass asks only entries with no verdict, so it costs nothing when
+nothing new was collected, and it depends on no `run` having happened.
+
 **Standing** — whether a crumb still wants a person: `open`, `ignored`, or `collected`.
 Already collected beats already refused, because a host that became a Source is answered by
 the corpus and an old `ignore` on it is stale rather than binding. `open` is the honest
@@ -184,7 +191,8 @@ and edits no renderer.
 **Truth vs derived** — the truth is every fact no replay of the others can recover:
 `blobs/` and `log/` are what the world served, `runs/` is what this machine attempted (a
 quiet run writes nothing to `log/`, so "the schedule fired and everything was current"
-lives only here), `decisions.jsonl` holds corpus-wide crumb rulings, and `workspace/`
+lives only here), `decisions.jsonl` holds corpus-wide crumb rulings,
+`rolodex/verdicts.jsonl` holds Jev's answer to whether each Rolodex entry is a name, and `workspace/`
 holds saved classifier questions and, in `workspace.db`, every classifier run and answer,
 every review, and a person's usage overrides. `spend/` holds every model call — Jev,
 OpenRouter and local — with its tokens and what it cost on the day. `current/`,
