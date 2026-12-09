@@ -17,7 +17,7 @@
 //! ## Who may call these
 //!
 //! An administrator, from the browser. `access.rs` refuses every `/workspace` write to a
-//! user, and the gateway forwards `/workspace` only for a browser session — an agent's MCP
+//! user, and `identity.rs` admits `/workspace` only for a browser session — an agent's MCP
 //! token never reaches here. That is the line: **a signed-in administrator is the operator;
 //! an agent is not.** The registry is unchanged — `run`, `investigate` and `check` are still
 //! unreachable over `/ops` and MCP — and these routes call the library directly.
@@ -331,8 +331,7 @@ mod tests {
                     .header("host", "localhost:8787")
                     .header("origin", origin)
                     .header("content-type", "application/json")
-                    .header("x-centinel-secret", "secret")
-                    .header("x-centinel-role", "admin")
+                    .extension(crate::access::Role::Admin)
                     .body(Body::from(body.to_string()))
                     .unwrap(),
             )
@@ -350,9 +349,7 @@ mod tests {
             ..SourceConfig::channel("council", "https://www.youtube.com/@Council")
         };
         Sources::new(&store).add(&original).await.unwrap();
-        let app = crate::http::router(Arc::new(Ctx::new(store))).layer(
-            axum::middleware::from_fn_with_state("secret".to_string(), crate::access::authenticate),
-        );
+        let app = crate::http::router(Arc::new(Ctx::new(store)));
         let settings = json!({
             "rps": 0.25, "matches": ["watch?v="], "strategy": null,
             "lang": "es", "audio_if_no_captions": false,
@@ -434,15 +431,12 @@ mod tests {
         );
 
         let store = Store::open(dir.path()).await.unwrap();
-        let reader = crate::http::router(Arc::new(Ctx::new(store))).layer(
-            axum::middleware::from_fn_with_state("secret".to_string(), crate::access::authenticate),
-        );
+        let reader = crate::http::router(Arc::new(Ctx::new(store)));
         let request = Request::put("/workspace/sources/a")
             .header("host", "localhost:8787")
             .header("origin", "http://localhost:8787")
             .header("content-type", "application/json")
-            .header("x-centinel-secret", "secret")
-            .header("x-centinel-role", "user")
+            .extension(crate::access::Role::User)
             .body(Body::from("{\"matches\":[]}"))
             .unwrap();
         assert_eq!(
@@ -493,8 +487,7 @@ mod tests {
             .clone()
             .oneshot(
                 Request::get(path)
-                    .header("x-centinel-secret", "secret")
-                    .header("x-centinel-role", "admin")
+                    .extension(crate::access::Role::Admin)
                     .body(Body::empty())
                     .unwrap(),
             )

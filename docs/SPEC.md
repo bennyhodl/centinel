@@ -57,7 +57,7 @@ This is the strongest form of the corpus premise, and it forces the append-only 
 
 ### 2.3 No second runtime
 
-Rust plus one-shot subprocess binaries for corpus work. **Reopened for authentication (2026-10):** `centinel serve` and `centinel web` supervise a TanStack Start Node.js process. Start is the public HTTP entry point and owns Better Auth with SQLite; the Rust HTTP listener is private and requires a per-launch credential. CLI and stdio MCP continue to run locally. This exception does not add another corpus-processing runtime.
+Rust plus one-shot subprocess binaries for corpus work. **Reopened for authentication (2026-10), and closed again (2026-12):** for two months `centinel serve` and `centinel web` supervised a TanStack Start Node.js process that owned Better Auth. Authentication now runs in the Rust process, on the Rust port of better-auth, over the same SQLite file. Node.js builds the web page from source and is never run by the binary.
 
 Not foreclosed: **the file tree is the contract**, so a sidecar could later read and write the same store without an API being designed for it now. Any decision that requires a Python service is *reopening* this — say so explicitly rather than assuming it.
 

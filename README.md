@@ -139,7 +139,7 @@ A corpus is keyword-searchable with no server at all; the vector arm, the rerank
 
 ### External tools
 
-Corpus processing shells out to standalone tools. Serving the web app and remote MCP also requires Node.js 22.13+ for the managed TanStack Start authentication server.
+Corpus processing shells out to standalone tools. Nothing else runs beside the binary: the web app, its accounts and remote MCP are served by `centinel` itself.
 
 | Binary | Needed for | Required |
 |---|---|---|

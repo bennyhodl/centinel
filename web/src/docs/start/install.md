@@ -172,7 +172,7 @@ none of this, because the page is already inside the binary.
 
 ## External tools
 
-Corpus processing shells out to standalone tools. Serving the web app and remote MCP also requires Node.js 22.13+ for the managed TanStack Start authentication server.
+Corpus processing shells out to standalone tools.
 
 | Binary | Needed for | Required |
 |---|---|---|

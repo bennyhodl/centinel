@@ -46,6 +46,7 @@ async fn health(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::access::Role;
     use axum::{
         body::{Body, to_bytes},
         http::{Request, StatusCode},
@@ -72,26 +73,22 @@ mod tests {
                 .await
                 .unwrap();
         }
-        let app = super::super::router(Arc::clone(&ctx)).layer(
-            axum::middleware::from_fn_with_state("secret".to_string(), crate::access::authenticate),
-        );
-        let request = |secret: &str, role: &str| {
-            Request::get("/workspace/admin/health")
-                .header("x-centinel-secret", secret)
-                .header("x-centinel-role", role)
+        let app = super::super::router(Arc::clone(&ctx));
+        let request = |role: Option<Role>| {
+            let mut request = Request::get("/workspace/admin/health")
                 .body(Body::empty())
-                .unwrap()
+                .unwrap();
+            if let Some(role) = role {
+                request.extensions_mut().insert(role);
+            }
+            request
         };
-        for (secret, role, status) in [
-            ("", "admin", StatusCode::UNAUTHORIZED),
-            ("secret", "user", StatusCode::FORBIDDEN),
+        for (role, status) in [
+            (None, StatusCode::UNAUTHORIZED),
+            (Some(Role::User), StatusCode::FORBIDDEN),
         ] {
             assert_eq!(
-                app.clone()
-                    .oneshot(request(secret, role))
-                    .await
-                    .unwrap()
-                    .status(),
+                app.clone().oneshot(request(role)).await.unwrap().status(),
                 status
             );
         }
@@ -110,7 +107,7 @@ mod tests {
         .unwrap();
         let response = app
             .clone()
-            .oneshot(request("secret", "admin"))
+            .oneshot(request(Some(Role::Admin)))
             .await
             .unwrap();
         assert_eq!(response.status(), StatusCode::OK);
@@ -136,7 +133,7 @@ mod tests {
         assert_eq!(report["scheduler"]["status"], "disabled");
         assert_eq!(report["scheduler"]["detail"], "disabled by centinel web");
         drop(lock);
-        let response = app.oneshot(request("secret", "admin")).await.unwrap();
+        let response = app.oneshot(request(Some(Role::Admin))).await.unwrap();
         let report: Value =
             serde_json::from_slice(&to_bytes(response.into_body(), 1 << 20).await.unwrap())
                 .unwrap();

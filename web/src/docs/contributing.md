@@ -13,9 +13,10 @@ optimises one of them away is a regression that no test catches.
 
 ## 1. Authentication for MCP and HTTP
 
-**Today:** TanStack Start handles Better Auth email/password and Nostr sign-in with SQLite.
-The first account is an administrator; subsequent accounts require approval. Remote MCP
-uses OAuth. Rust accepts only the supervised gateway's credential and enforces permissions.
+**Today:** the Rust port of Better Auth handles email/password and Nostr sign-in with SQLite,
+in the server process. The first account is an administrator; subsequent accounts require
+approval. Remote MCP uses OAuth. `identity` answers who is asking; `access` decides what they
+may do.
 The operation reach distinction remains: remote callers cannot collect, add a source or
 pull a model, even after signing in.
 
@@ -23,7 +24,7 @@ pull a model, even after signing in.
 recovery. Nostr public keys identify users, not federation nodes; federation keeps its
 existing node identity.
 
-**Where to start:** `web/src/server/`, `crates/centinel/src/access.rs`, and
+**Where to start:** `crates/centinel/src/identity.rs`, `crates/centinel/src/access.rs`, and
 `crates/centinel/src/gateway.rs`. See [Serving](operate/serve.md).
 
 ---

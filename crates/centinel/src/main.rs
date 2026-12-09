@@ -14,6 +14,7 @@ mod bundle;
 mod cleanup;
 mod gateway;
 mod http;
+mod identity;
 mod lane;
 mod logging;
 mod mcp;

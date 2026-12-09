@@ -341,11 +341,11 @@ the command for that.
 The React workspace uses TanStack Start in SPA mode with file-based routes under
 `web/src/routes/`, Tailwind v4, and stock neutral shadcn/ui components. Start generates
 a static shell at build time; `web/build-shell.mjs` copies it and its hashed CSS and
-JavaScript into `web-dist/`. A bundled TanStack Start server handles authentication and forwards protected API requests to Rust at runtime.
+JavaScript into `web-dist/`. Nothing of Start runs at serve time: the Rust server serves the shell and authenticates every request itself.
 
 `web-dist/` is embedded in the binary: the shell is served at `/web` and every path under
 it, the assets at `/web/assets/`. The installed program ships no asset directory and
-requires Node 22.13 or newer to serve the application. The Start server bundle is embedded too; `cargo build` relays the Start build
+no Node runtime. `cargo build` relays the Start build
 output as `web:` warnings so the bundle step is visible.
 
 The page is stamped with the Centinel version it was built for. `build.rs` refuses a

@@ -1,5 +1,5 @@
 /**
- * Signing in and out. The gateway in front of the API runs Better Auth; this is its browser
+ * Signing in and out. The server runs Better Auth (its Rust port); this is its browser
  * side. Who is signed in is read through `queries.account()`, like everything else.
  *
  * The client loads on first use. Only a sign-in or a sign-out needs it and its Nostr

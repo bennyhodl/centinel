@@ -140,6 +140,7 @@ async fn rerun(State(ctx): State<Arc<Ctx>>, Path(id): Path<String>) -> Response 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::access::Role;
     use axum::{body::Body, http::Request};
     use centinel_core::{
         journal::{Journal, Trigger},
@@ -215,6 +216,7 @@ mod tests {
     #[tokio::test]
     async fn stored_history_filters_pages_and_resolves_handles() {
         let (_dir, _ctx, app) = fixture().await;
+        let app = app.layer(axum::Extension(Role::Admin));
         let (status, value) = request(
             &app,
             "GET",
@@ -254,6 +256,7 @@ mod tests {
     #[tokio::test]
     async fn rerun_uses_the_lane_and_records_a_new_manual_attempt() {
         let (_dir, ctx, app) = fixture().await;
+        let app = app.layer(axum::Extension(Role::Admin));
         let held = crate::lane::Lane::acquire(
             &ctx,
             RunArgs::default(),
@@ -301,43 +304,39 @@ mod tests {
     #[tokio::test]
     async fn collection_history_is_admin_only_at_the_authenticated_boundary() {
         let (_dir, _ctx, app) = fixture().await;
-        let app = app.layer(axum::middleware::from_fn_with_state(
-            "secret".to_string(),
-            crate::access::authenticate,
-        ));
         for (method, path, role, origin, expected) in [
             (
                 "GET",
                 "/workspace/history",
-                "admin",
+                Role::Admin,
                 "http://127.0.0.1:8787",
                 StatusCode::OK,
             ),
             (
                 "GET",
                 "/workspace/history",
-                "user",
+                Role::User,
                 "http://127.0.0.1:8787",
                 StatusCode::FORBIDDEN,
             ),
             (
                 "GET",
                 "/workspace/history/2026-08-02",
-                "user",
+                Role::User,
                 "http://127.0.0.1:8787",
                 StatusCode::FORBIDDEN,
             ),
             (
                 "POST",
                 "/workspace/history/2026-08-02/rerun",
-                "user",
+                Role::User,
                 "http://127.0.0.1:8787",
                 StatusCode::FORBIDDEN,
             ),
             (
                 "POST",
                 "/workspace/history/2026-08-02/rerun",
-                "admin",
+                Role::Admin,
                 "https://other.example",
                 StatusCode::FORBIDDEN,
             ),
@@ -348,8 +347,7 @@ mod tests {
                     Request::builder()
                         .method(method)
                         .uri(path)
-                        .header("x-centinel-secret", "secret")
-                        .header("x-centinel-role", role)
+                        .extension(role)
                         .header("host", "127.0.0.1:8787")
                         .header("origin", origin)
                         .body(Body::empty())
@@ -357,7 +355,7 @@ mod tests {
                 )
                 .await
                 .unwrap();
-            assert_eq!(response.status(), expected, "{role} {method} {path}");
+            assert_eq!(response.status(), expected, "{role:?} {method} {path}");
         }
     }
 }

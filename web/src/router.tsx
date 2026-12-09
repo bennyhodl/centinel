@@ -44,7 +44,7 @@ function stringifySearch(search: Record<string, unknown>): string {
 export function getRouter() {
   const queryClient = new QueryClient({ defaultOptions: { queries: { staleTime: 30_000, retry: 1, refetchOnWindowFocus: false } } })
   if (typeof window !== 'undefined') {
-    // Seed the account injected into the HTML shell by the gateway so `_workspace`'s
+    // Seed the account injected into the HTML shell by the server so `_workspace`'s
     // `beforeLoad` resolves synchronously with zero serial `/api/account` round-trip.
     const bootstrap = window as Window & { __CENTINEL_ACCOUNT__?: Account | null }
     if (bootstrap.__CENTINEL_ACCOUNT__ !== undefined) {

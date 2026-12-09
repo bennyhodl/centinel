@@ -36,11 +36,6 @@ fn main() {
         run(&root, "npm", &["ci"], &version);
     }
     run(&root, "npm", &["run", "build"], &version);
-    fs::copy(
-        root.join(".start/centinel-server.mjs"),
-        PathBuf::from(std::env::var("OUT_DIR").unwrap()).join("centinel-server.mjs"),
-    )
-    .expect("copying Start server bundle");
     let index = dist.join("index.html");
     if !index.is_file() {
         panic!(

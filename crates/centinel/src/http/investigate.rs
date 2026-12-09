@@ -8,7 +8,7 @@
 //! ## Who may call these
 //!
 //! An administrator, from the browser, and for the reason [`super::sources`] gives:
-//! `access.rs` refuses every `/workspace` write to a user and the gateway never forwards one
+//! `access.rs` refuses every `/workspace` write to a user and `identity.rs` never admits one
 //! for an agent's token. `investigate` and `check` are still unreachable over `/ops` and MCP
 //! — one makes outbound requests to an address the caller chooses, the other writes files —
 //! and these routes call the library directly, for an operator.
@@ -180,7 +180,11 @@ mod tests {
     async fn app() -> (tempfile::TempDir, axum::Router) {
         let dir = tempfile::tempdir().unwrap();
         let store = Store::open(dir.path()).await.unwrap();
-        (dir, crate::http::router(Arc::new(Ctx::new(store))))
+        (
+            dir,
+            crate::http::router(Arc::new(Ctx::new(store)))
+                .layer(axum::Extension(crate::access::Role::Admin)),
+        )
     }
 
     async fn body_json(resp: Response) -> Value {
