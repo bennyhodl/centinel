@@ -135,7 +135,8 @@ mod tests {
         Ledger::new(&store, resource.source.clone())
             .record(&resource, html.as_bytes(), ContentKind::Html, &obs)
             .await;
-        let app = crate::http::router(Arc::new(Ctx::new(store)));
+        let app = crate::http::router(Arc::new(Ctx::new(store)))
+            .layer(axum::Extension(crate::access::Role::Admin));
 
         let (status, list) = get(app.clone(), "/workspace/rolodex?name=viera&source=").await;
         assert_eq!(status, StatusCode::OK, "{list}");

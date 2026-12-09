@@ -4,7 +4,6 @@
 //!
 //! | Route | Purpose |
 //! |---|---|
-//! | `GET /health` | liveness |
 //! | `GET /ops` | the registry, with JSON Schema per op |
 //! | `POST /ops/{name}` | invoke, JSON in / JSON out |
 //! | `POST /ops/{name}/stream` | invoke with SSE progress, then the result |
@@ -44,8 +43,9 @@
 //!
 //! ## Access control
 //!
-//! TanStack Start authenticates public requests. The Rust listener is private and
-//! accepts only its per-launch credential; permissions are enforced here and in MCP.
+//! [`crate::identity`] answers who is asking and puts their role on the request;
+//! [`crate::access::authorize`], layered on every route but the page's, decides what that
+//! role may do. MCP asks the same question per tool.
 //!
 //! Every write under `/workspace` must also come from this server's own origin. That is one
 //! rule, [`crate::access::require_same_origin`], layered on the router: a handler never
@@ -161,7 +161,7 @@ pub fn public_url() -> Option<String> {
         .or_else(|| PUBLISHED.get().cloned())
 }
 
-/// Reserves the public bind address for the supervised Start server.
+/// Reserves the public bind address.
 pub async fn listen(bind: &str) -> Result<tokio::net::TcpListener> {
     let listener = tokio::net::TcpListener::bind(bind)
         .await
@@ -200,12 +200,11 @@ pub async fn serve_until_with_schedules(
 }
 
 /// The workspace page and its assets — everything the browser loads before it calls the
-/// API. Start forwards asset requests here over the authenticated private connection.
+/// API.
 pub fn page_routes<S: Clone + Send + Sync + 'static>() -> Router<S> {
     Router::new()
         .route("/web", get(web_ui))
         .route("/web/", get(web_ui))
-        .route("/web/index.html.br", get(web_ui_br))
         .route("/web/{*path}", get(web_ui))
         .route("/web/assets/{*path}", get(web_asset))
 }
@@ -226,8 +225,6 @@ pub(crate) fn router_with_schedules(
     schedules: Arc<crate::schedule_control::ScheduleControl>,
 ) -> Router {
     Router::new()
-        .route("/health", get(|| async { "ok" }))
-        .merge(page_routes())
         .route("/workspace/documents", get(workspace_documents))
         .route("/workspace/counts", get(workspace_counts))
         .route("/workspace/system", get(workspace_system))
@@ -265,6 +262,8 @@ pub(crate) fn router_with_schedules(
         .route("/ops/{name}", post(invoke))
         .route("/ops/{name}/stream", post(invoke_streaming))
         .route("/mcp", post(mcp_over_http))
+        .layer(axum::middleware::from_fn(crate::access::authorize))
+        .merge(page_routes())
         .layer(axum::Extension(schedules))
         .layer(axum::middleware::from_fn(
             crate::access::require_same_origin,
@@ -312,44 +311,94 @@ async fn log_request(req: axum::extract::Request, next: axum::middleware::Next) 
 /// shell, and the router takes it from there. It talks to the ops API on this origin,
 /// so nothing here learns a route by name — the UI calls `/ops/read` and `/ops/search`
 /// the same way the CLI does.
-async fn web_ui() -> Response {
+///
+/// For a signed-in browser the shell carries the account and starts the sidebar's counts
+/// in `<head>`, so the page's first paint waits on neither. That copy is this browser's
+/// alone and is never stored; the sign-in page's is the same for everyone and goes out as
+/// the brotli copy the build made, to a browser that takes it.
+async fn web_ui(
+    account: Option<axum::Extension<crate::identity::Account>>,
+    headers: HeaderMap,
+) -> Response {
     use axum::http::header;
-    match asset("/web") {
-        Some((mime, bytes)) => ([(header::CONTENT_TYPE, mime)], bytes).into_response(),
-        None => StatusCode::NOT_FOUND.into_response(),
+    let Some((mime, page)) = asset("/web") else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    if let Some(axum::Extension(account)) = account {
+        let page = String::from_utf8_lossy(page);
+        let at = page.find("</head>").unwrap_or(0);
+        let account = serde_json::to_string(&account)
+            .expect("an account serializes")
+            .replace('<', "\\u003c")
+            .replace('>', "\\u003e")
+            .replace('&', "\\u0026")
+            .replace('\u{2028}', "\\u2028")
+            .replace('\u{2029}', "\\u2029");
+        let script = format!(
+            "<script>window.__CENTINEL_ACCOUNT__={account};window.__CENTINEL_COUNTS__=fetch(\"/workspace/counts\").then(function(r){{return r.ok?r.json():null}}).catch(function(){{return null}});</script>"
+        );
+        let page = format!("{}{script}{}", &page[..at], &page[at..]);
+        return (
+            [
+                (header::CONTENT_TYPE, mime),
+                (header::CACHE_CONTROL, "private, no-store"),
+            ],
+            page,
+        )
+            .into_response();
+    }
+    let shared = [
+        (header::CACHE_CONTROL, "no-cache"),
+        (header::VARY, "accept-encoding"),
+    ];
+    match brotli_copy("/web/index.html", &headers) {
+        Some(packed) => (
+            [
+                (header::CONTENT_TYPE, mime),
+                (header::CONTENT_ENCODING, "br"),
+            ],
+            shared,
+            packed,
+        )
+            .into_response(),
+        None => ([(header::CONTENT_TYPE, mime)], shared, page).into_response(),
     }
 }
 
-/// The pre-compressed brotli copy of the SPA shell, served raw to the Node gateway so it
-/// can cache and stream it without per-request compression.
-async fn web_ui_br() -> Response {
-    use axum::http::header;
-    match asset("/web/index.html.br") {
-        Some((_, bytes)) => {
-            ([(header::CONTENT_TYPE, "application/octet-stream")], bytes).into_response()
-        }
-        None => StatusCode::NOT_FOUND.into_response(),
-    }
+/// The `.br` copy the build left beside a script, stylesheet or the shell, when the browser
+/// takes brotli. Compressed once at the highest quality, so sending it costs nothing.
+fn brotli_copy(route: &str, headers: &HeaderMap) -> Option<&'static [u8]> {
+    let takes_brotli = headers
+        .get(axum::http::header::ACCEPT_ENCODING)
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|v| {
+            v.split(',')
+                .any(|e| e.split(';').next().unwrap_or_default().trim() == "br")
+        });
+    takes_brotli
+        .then(|| asset(&format!("{route}.br")).map(|(_, bytes)| bytes))
+        .flatten()
 }
 
 /// A script, stylesheet, font or image of the page. Vite names each by a hash of its
 /// content, so a name never changes what it holds and a browser keeps it for good: a
-/// second visit fetches the shell and nothing else. The gateway serves the `.br` copy the
-/// build left beside a script or stylesheet under the plain name, so a cache between here
-/// and the browser has to key on the encoding.
-async fn web_asset(Path(path): Path<String>) -> Response {
+/// second visit fetches the shell and nothing else. A script or stylesheet goes out as its
+/// `.br` copy under the plain name, so a cache between here and the browser has to key on
+/// the encoding.
+async fn web_asset(Path(path): Path<String>, headers: HeaderMap) -> Response {
     use axum::http::header;
-    match asset(&format!("/web/assets/{path}")) {
-        Some((mime, bytes)) => (
-            [
-                (header::CONTENT_TYPE, mime),
-                (header::CACHE_CONTROL, "public, max-age=31536000, immutable"),
-                (header::VARY, "accept-encoding"),
-            ],
-            bytes,
-        )
-            .into_response(),
-        None => StatusCode::NOT_FOUND.into_response(),
+    let route = format!("/web/assets/{path}");
+    let Some((mime, bytes)) = asset(&route) else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    let kept = [
+        (header::CONTENT_TYPE, mime),
+        (header::CACHE_CONTROL, "public, max-age=31536000, immutable"),
+        (header::VARY, "accept-encoding"),
+    ];
+    match brotli_copy(&route, &headers) {
+        Some(packed) => (kept, [(header::CONTENT_ENCODING, "br")], packed).into_response(),
+        None => (kept, bytes).into_response(),
     }
 }
 

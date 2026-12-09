@@ -105,7 +105,8 @@ mod tests {
             r#"{"checked":"2026-10-01T00:00:00Z","icon":{"ext":"svg","content_type":"image/svg+xml","from":"https://www.tampa.gov/m.svg"}}"#,
         )
         .unwrap();
-        let app = crate::http::router(Arc::new(Ctx::new(store)));
+        let app = crate::http::router(Arc::new(Ctx::new(store)))
+            .layer(axum::Extension(crate::access::Role::Admin));
 
         let found = get(&app, "/workspace/icons/www.tampa.gov").await;
         assert_eq!(found.status(), StatusCode::OK);

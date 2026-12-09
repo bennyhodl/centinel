@@ -167,13 +167,12 @@ pub fn rebuild_bundle() -> Result<()> {
         None => bail!("the rebuilt page carries no centinel-version stamp"),
     }
     let bytes: usize = files.iter().map(|file| file.2.len()).sum();
-    crate::gateway::serve_bundle_from(std::fs::read(root.join(".start/centinel-server.mjs"))?);
     super::http::serve_bundle_from(files);
     tracing::info!(version, bytes, from = %dist.display(), "web workspace rebuilt");
     Ok(())
 }
 
-/// Opens the remote Start server at its own origin, where cookies and OAuth belong.
+/// Opens the remote server at its own origin, where cookies and OAuth belong.
 pub async fn open_remote(server: &str, _bind: &str) -> Result<()> {
     let url = reqwest::Url::parse(server).context("--server must be an absolute HTTP(S) URL")?;
     anyhow::ensure!(

@@ -48,7 +48,7 @@ export type CorpusFacets = {
   kinds?: Record<string, number>
 }
 
-/** Who is signed in, as the gateway keeps it. The first account to sign up is the administrator. */
+/** Who is signed in, as the server keeps it. The first account to sign up is the administrator. */
 export type Account = {
   id: string
   name: string

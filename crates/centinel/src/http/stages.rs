@@ -142,6 +142,7 @@ async fn start(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::access::Role;
     use axum::{
         body::{Body, to_bytes},
         http::{Request, StatusCode},
@@ -181,11 +182,7 @@ mod tests {
                 .await
                 .unwrap();
         }
-        let app =
-            crate::http::router(Arc::clone(&ctx)).layer(axum::middleware::from_fn_with_state(
-                "test-secret".to_string(),
-                crate::access::authenticate,
-            ));
+        let app = crate::http::router(Arc::clone(&ctx));
         (dir, ctx, app)
     }
 
@@ -193,7 +190,7 @@ mod tests {
         app: &axum::Router,
         path: &str,
         body: Value,
-        role: &str,
+        role: Role,
         origin: &str,
     ) -> axum::response::Response {
         app.clone()
@@ -201,8 +198,7 @@ mod tests {
                 Request::post(path)
                     .header("host", "127.0.0.1:8787")
                     .header("origin", origin)
-                    .header("x-centinel-secret", "test-secret")
-                    .header("x-centinel-role", role)
+                    .extension(role)
                     .header("content-type", "application/json")
                     .body(Body::from(body.to_string()))
                     .unwrap(),
@@ -212,7 +208,7 @@ mod tests {
     }
 
     async fn admin(app: &axum::Router, path: &str, body: Value) -> axum::response::Response {
-        post(app, path, body, "admin", "http://127.0.0.1:8787").await
+        post(app, path, body, Role::Admin, "http://127.0.0.1:8787").await
     }
 
     async fn value(response: axum::response::Response) -> Value {
@@ -363,13 +359,13 @@ mod tests {
         }
         let path = "/workspace/sources/a/stages/extract";
         assert_eq!(
-            post(&app, path, json!({}), "user", "http://127.0.0.1:8787")
+            post(&app, path, json!({}), Role::User, "http://127.0.0.1:8787")
                 .await
                 .status(),
             StatusCode::FORBIDDEN
         );
         assert_eq!(
-            post(&app, path, json!({}), "admin", "https://evil.example")
+            post(&app, path, json!({}), Role::Admin, "https://evil.example")
                 .await
                 .status(),
             StatusCode::FORBIDDEN

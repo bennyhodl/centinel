@@ -83,7 +83,7 @@ warned about too.
 
 ## `binaries` — and what a missing one costs
 
-Corpus processing shells out to standalone tools. Serving the web app and remote MCP also requires Node.js 22.13+ for the managed TanStack Start authentication server. A missing binary carries
+Corpus processing shells out to standalone tools. A missing binary carries
 a **need**, and the three are not the same:
 
 | Need | Meaning |

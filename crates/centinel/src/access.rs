@@ -1,7 +1,7 @@
-//! The private HTTP boundary and the permissions shared by HTTP and MCP.
+//! The permissions shared by HTTP and MCP: what each role may do.
 use axum::{
     Json,
-    extract::{Request, State},
+    extract::Request,
     http::StatusCode,
     middleware::Next,
     response::{IntoResponse, Response},
@@ -19,27 +19,12 @@ impl Role {
     }
 }
 
-pub async fn authenticate(
-    State(secret): State<String>,
-    mut request: Request,
-    next: Next,
-) -> Response {
-    if request
-        .headers()
-        .get("x-centinel-secret")
-        .and_then(|h| h.to_str().ok())
-        != Some(secret.as_str())
-    {
+/// What the asker's role may do. Their role is put on the request by
+/// [`crate::identity::credential`], which answers who is asking; a request that reaches
+/// the API without one was never identified, and is refused.
+pub async fn authorize(request: Request, next: Next) -> Response {
+    let Some(&role) = request.extensions().get::<Role>() else {
         return StatusCode::UNAUTHORIZED.into_response();
-    }
-    let role = match request
-        .headers()
-        .get("x-centinel-role")
-        .and_then(|h| h.to_str().ok())
-    {
-        Some("admin") => Role::Admin,
-        Some("user") => Role::User,
-        _ => return StatusCode::UNAUTHORIZED.into_response(),
     };
     if role != Role::Admin
         && request.uri().path().starts_with("/workspace/")
@@ -48,7 +33,6 @@ pub async fn authenticate(
     {
         return forbidden();
     }
-    request.extensions_mut().insert(role);
     next.run(request).await
 }
 
@@ -152,78 +136,69 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn private_http_requires_gateway_credentials_and_enforces_roles() {
+    async fn the_api_refuses_an_unidentified_request_and_enforces_roles() {
         let dir = tempfile::tempdir().unwrap();
         let ctx = Arc::new(Ctx::new(Store::open(dir.path()).await.unwrap()));
-        let app = crate::http::router(ctx).layer(axum::middleware::from_fn_with_state(
-            "secret".to_string(),
-            authenticate,
-        ));
-        for (secret, role, path, method, status) in [
-            ("", "admin", "/ops", "GET", 401),
-            ("wrong", "admin", "/ops", "GET", 401),
-            ("secret", "unknown", "/ops", "GET", 401),
-            ("secret", "user", "/workspace/questions", "GET", 200),
-            ("secret", "user", "/workspace/counts", "GET", 200),
-            ("secret", "user", "/workspace/counts", "POST", 403),
-            ("secret", "user", "/workspace/questions", "PUT", 403),
-            ("secret", "user", "/workspace/runs", "POST", 403),
-            ("secret", "user", "/workspace/jobs/events", "GET", 403),
+        let app = crate::http::router(ctx);
+        const USER: Option<Role> = Some(Role::User);
+        const ADMIN: Option<Role> = Some(Role::Admin);
+        for (role, path, method, status) in [
+            // Nobody put a role on these: identity never answered for them.
+            (None, "/ops", "GET", 401),
+            (None, "/workspace/questions", "GET", 401),
+            (None, "/mcp", "POST", 401),
+            (USER, "/workspace/questions", "GET", 200),
+            (USER, "/workspace/counts", "GET", 200),
+            (USER, "/workspace/counts", "POST", 403),
+            (USER, "/workspace/questions", "PUT", 403),
+            (USER, "/workspace/runs", "POST", 403),
+            (USER, "/workspace/jobs/events", "GET", 403),
             // Icons and the host each source collects from: a user sees sources in Search,
             // so may read these. A 404 is the route answering, which is past the role check.
-            ("secret", "user", "/workspace/icons/tampa.gov", "GET", 404),
-            ("secret", "user", "/workspace/source-hosts", "GET", 200),
-            ("secret", "user", "/workspace/graph", "GET", 200),
-            ("secret", "user", "/workspace/rolodex", "GET", 200),
+            (USER, "/workspace/icons/tampa.gov", "GET", 404),
+            (USER, "/workspace/source-hosts", "GET", 200),
+            (USER, "/workspace/graph", "GET", 200),
+            (USER, "/workspace/rolodex", "GET", 200),
             // A 400 is the route answering — `name` is required — past the role check.
-            ("secret", "user", "/workspace/rolodex/person", "GET", 400),
-            ("secret", "user", "/workspace/rolodex/person", "POST", 403),
+            (USER, "/workspace/rolodex/person", "GET", 400),
+            (USER, "/workspace/rolodex/person", "POST", 403),
+            (USER, "/workspace/graph/host/example.com", "GET", 200),
             (
-                "secret",
-                "user",
-                "/workspace/graph/host/example.com",
-                "GET",
-                200,
-            ),
-            (
-                "secret",
-                "user",
+                USER,
                 "/workspace/graph/host/example.com/refuse",
                 "POST",
                 403,
             ),
-            (
-                "secret",
-                "user",
-                "/workspace/graph/host/example.com/allow",
-                "POST",
-                403,
-            ),
-            ("secret", "user", "/workspace/icons/tampa.gov", "POST", 403),
-            ("secret", "user", "/workspace/icons/tampa.gov", "PUT", 403),
-            ("secret", "user", "/workspace/sources", "GET", 403),
-            ("secret", "user", "/ops/doctor", "POST", 403),
-            ("secret", "admin", "/workspace/questions", "PUT", 200),
+            (USER, "/workspace/graph/host/example.com/allow", "POST", 403),
+            (USER, "/workspace/icons/tampa.gov", "POST", 403),
+            (USER, "/workspace/icons/tampa.gov", "PUT", 403),
+            (USER, "/workspace/sources", "GET", 403),
+            (USER, "/ops/doctor", "POST", 403),
+            (ADMIN, "/workspace/questions", "PUT", 200),
         ] {
-            let req = Request::builder()
+            let mut req = Request::builder()
                 .method(method)
                 .uri(path)
-                .header("x-centinel-secret", secret)
-                .header("x-centinel-role", role)
                 .header("origin", "http://127.0.0.1:8787")
                 .header("host", "127.0.0.1:8787")
                 .header("content-type", "application/json")
                 .body(Body::from("{\"questions\":[]}"))
                 .unwrap();
+            if let Some(role) = role {
+                req.extensions_mut().insert(role);
+            }
             let response = app.clone().oneshot(req).await.unwrap();
-            assert_eq!(response.status().as_u16(), status, "{role} {method} {path}");
+            assert_eq!(
+                response.status().as_u16(),
+                status,
+                "{role:?} {method} {path}"
+            );
         }
-        for (role, expects_admin_fields) in [("user", false), ("admin", true)] {
+        for (role, expects_admin_fields) in [(Role::User, false), (Role::Admin, true)] {
             let req = Request::builder()
                 .method("GET")
                 .uri("/workspace/counts")
-                .header("x-centinel-secret", "secret")
-                .header("x-centinel-role", role)
+                .extension(role)
                 .body(Body::empty())
                 .unwrap();
             let response = app.clone().oneshot(req).await.unwrap();
@@ -244,8 +219,7 @@ mod tests {
             let req = Request::builder()
                 .method("POST")
                 .uri("/mcp")
-                .header("x-centinel-secret", "secret")
-                .header("x-centinel-role", "user")
+                .extension(Role::User)
                 .header("content-type", "application/json")
                 .body(Body::from(
                     json!({"jsonrpc":"2.0","id":1,"method":method,"params":params}).to_string(),

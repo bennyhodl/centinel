@@ -258,9 +258,9 @@ outcome and its elapsed time, under a span naming the op and the surface it arri
 
 Op failures are **400, not 500** — nearly every failure reachable here is a bad argument or an unreachable upstream, which is caller-actionable.
 
-TanStack Start is the public HTTP entry point. Better Auth stores accounts, sessions and OAuth state in local SQLite. The first account becomes an approved administrator; subsequent accounts require approval. Start validates sessions or MCP OAuth tokens and reads current account access on every request. It forwards a trusted role over a private Rust connection protected by a random per-launch credential. Rust enforces read versus admin permissions across HTTP and MCP. Collection and host operations remain local.
+One process answers the public port. `identity` runs better-auth (its Rust port, `even-better-auth`) over the store's `auth/auth.sqlite`: accounts, browser sessions, and the OAuth server MCP clients sign in through. The first account becomes an approved administrator; subsequent accounts require approval. Every request to `/workspace` or `/ops` needs a browser session and every request to `/mcp` a bearer token, and the account's current access is read each time, so a revocation reaches both at their next request. `identity` puts the account's role on the request; `access` decides what that role may do, across HTTP and MCP. Collection and host operations remain local.
 
-`serve` supervises the Node.js process, including startup failure and shutdown. Browser assets and the bundled Start server ship inside the Rust binary; Node.js 22.13+ is required when serving. Remote deployments set `CENTINEL_PUBLIC_URL` to their HTTPS origin, or use `--tailscale`.
+Browser assets ship inside the binary; serving needs nothing beside it. Remote deployments set `CENTINEL_PUBLIC_URL` to their HTTPS origin, or use `--tailscale`.
 
 ## Try it
 
@@ -320,7 +320,7 @@ not count as changed.
 
 ## Requirements
 
-Rust 1.94+, a C compiler, `make` and `protoc` to build. Corpus processing shells out to standalone binaries. The authenticated web gateway separately runs Node.js. Every call goes through `tool`, the module that owns child processes: each child is killed when its caller is dropped, carries a deadline sized for what it is doing, and never inherits our stdin. The parsers that read binary formats — `pdf-inspector`, `anydoc`, `calamine` — run the same way, in a child of the `centinel` binary itself (`--contained-read`, handled before the command line is parsed), so a document that stalls its reader is stopped at the deadline and handed to the next reader instead of holding extract. `open`'s launcher is the stated exception — it may be somebody's editor, so it takes the terminal and waits.
+Rust 1.94+, a C compiler, `make` and `protoc` to build. Corpus processing shells out to standalone binaries. Every call goes through `tool`, the module that owns child processes: each child is killed when its caller is dropped, carries a deadline sized for what it is doing, and never inherits our stdin. The parsers that read binary formats — `pdf-inspector`, `anydoc`, `calamine` — run the same way, in a child of the `centinel` binary itself (`--contained-read`, handled before the command line is parsed), so a document that stalls its reader is stopped at the deadline and handed to the next reader instead of holding extract. `open`'s launcher is the stated exception — it may be somebody's editor, so it takes the terminal and waits.
 
 | Binary | Needed for | Required |
 |---|---|---|

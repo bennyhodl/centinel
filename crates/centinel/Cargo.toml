@@ -33,10 +33,25 @@ console = "0.16"
 # better-known `inquire` sits on crossterm, and two terminal libraries deciding
 # independently about raw mode and cursor position is a class of bug nobody wants.
 dialoguer = { version = "0.12", default-features = false }
+# Accounts, sessions, and the OAuth server MCP clients sign in through: the Rust port of
+# better-auth, so the database and cookies the TypeScript server wrote keep working.
+# Pinned to a commit; the crates are not on crates.io.
+better-auth = { git = "https://github.com/bennyhodl/even-better-auth", rev = "e7a59a1e266966651a6794132db12dc1a2bee70b", features = ["sqlx-sqlite", "tracing"] }
+better-auth-mcp = { git = "https://github.com/bennyhodl/even-better-auth", rev = "e7a59a1e266966651a6794132db12dc1a2bee70b" }
+better-auth-cimd = { git = "https://github.com/bennyhodl/even-better-auth", rev = "e7a59a1e266966651a6794132db12dc1a2bee70b" }
+better-auth-nostr = { git = "https://github.com/bennyhodl/even-better-auth", rev = "e7a59a1e266966651a6794132db12dc1a2bee70b" }
+# better-auth's SQLite storage. 0.9 shares libsqlite3-sys with centinel-core's rusqlite.
+sqlx = { version = "0.9.1", default-features = false, features = ["runtime-tokio", "sqlite"] }
+# The public listener's request size limit and response compression.
+tower-http = { version = "0.6", features = ["compression-br", "compression-gzip", "limit", "set-header"] }
 
 [dev-dependencies]
 tempfile = "3"
 tower = { version = "0.5", features = ["util"] }
+# Signs the Nostr login the identity test sends; the same crate better-auth-nostr verifies with.
+k256 = { version = "0.13", default-features = false, features = ["schnorr", "std"] }
+base64 = "0.22"
+url = "2"
 
 # `setpriority` for the scheduler's threads — collection is throughput work and search is
 # latency work. Already in the tree under tokio, so this costs no new download.

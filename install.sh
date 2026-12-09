@@ -247,7 +247,7 @@ why_for() {
     case "$1" in
         cc)       echo "a C compiler and make, for SQLite, zstd, lz4 and jemalloc" ;;
         protoc)   echo "six lance crates run prost-build, and none of them vendor it" ;;
-        node)     echo "builds and runs the authenticated TanStack Start web server" ;;
+        node)     echo "builds the browser workspace page embedded in the binary" ;;
     esac
 }
 
@@ -750,7 +750,6 @@ if [ "$RUN_DOCTOR" = 1 ]; then
     say ""
 fi
 
-say "  Web and remote MCP serving requires Node.js 22.13+ on this host."
 say "  ${G}Next${N}"
 say "    start the servers [inference] names in centinel.toml"
 say "      ${D}llama-server for embed and rerank, whisper.cpp's server for transcription${N}"

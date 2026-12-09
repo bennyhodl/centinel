@@ -224,7 +224,8 @@ mod tests {
             .await
             .unwrap();
         let control = scheduler.control();
-        let app = crate::http::router_with_schedules(ctx.clone(), control.clone());
+        let app = crate::http::router_with_schedules(ctx.clone(), control.clone())
+            .layer(axum::Extension(crate::access::Role::Admin));
         let body = json!({ "id": "daily", "cron": "@yearly", "tz": "UTC", "sources": ["fixture"], "jitter_secs": 0 });
         let (status, result) = request(&app, "POST", "/workspace/schedules", body.clone()).await;
         assert_eq!(status, StatusCode::OK);
@@ -307,7 +308,8 @@ mod tests {
         let path = dir.path().join("active.toml");
         std::fs::write(&path, "[[schedule]]\nid = 'daily'\ncron = '@daily'\nsources = ['fixture']\nskip = ['discover', 'collect', 'extract', 'transcribe', 'index', 'embed']\nenabled = false\n").unwrap();
         let control = ScheduleControl::load(path.to_str(), "disabled by --no-schedule").unwrap();
-        let app = crate::http::router_with_schedules(ctx.clone(), control);
+        let app = crate::http::router_with_schedules(ctx.clone(), control)
+            .layer(axum::Extension(crate::access::Role::Admin));
         let held = RunLock::acquire(
             &ctx.store,
             &Holder {

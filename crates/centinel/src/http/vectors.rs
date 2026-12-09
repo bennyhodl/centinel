@@ -143,6 +143,7 @@ async fn read(State(ctx): State<Arc<Ctx>>, Path(id): Path<String>) -> Response {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::access::Role;
     use axum::body::{Body, to_bytes};
     use axum::http::Request;
     use centinel_core::jobs::Outcome;
@@ -154,15 +155,12 @@ mod tests {
     use tower::ServiceExt;
 
     fn app(ctx: Arc<Ctx>) -> axum::Router {
-        crate::http::router(ctx).layer(axum::middleware::from_fn_with_state(
-            "test-secret".to_string(),
-            crate::access::authenticate,
-        ))
+        crate::http::router(ctx)
     }
 
     async fn send(
         app: &axum::Router,
-        role: &str,
+        role: Role,
         method: &str,
         path: &str,
         body: Value,
@@ -173,8 +171,7 @@ mod tests {
                 Request::builder()
                     .method(method)
                     .uri(path)
-                    .header("x-centinel-secret", "test-secret")
-                    .header("x-centinel-role", role)
+                    .extension(role)
                     .header("host", "127.0.0.1:8787")
                     .header("origin", "http://127.0.0.1:8787")
                     .header("content-type", "application/json")
@@ -194,7 +191,7 @@ mod tests {
     async fn start(app: &axum::Router, action: &str, body: Value) -> String {
         let (status, result) = send(
             app,
-            "admin",
+            Role::Admin,
             "POST",
             &format!("/workspace/vectors/{action}"),
             body,
@@ -292,7 +289,7 @@ mod tests {
         assert_eq!(finished(&ctx, &id).await.outcome, Some(Outcome::Ok));
         let (status, result) = send(
             &router,
-            "admin",
+            Role::Admin,
             "GET",
             &format!("/workspace/vectors/reports/{id}"),
             Value::Null,
@@ -319,7 +316,7 @@ mod tests {
         assert_eq!(finished(&ctx, &repair_id).await.outcome, Some(Outcome::Ok));
         let (_, receipt) = send(
             &router,
-            "admin",
+            Role::Admin,
             "GET",
             &format!("/workspace/vectors/reports/{repair_id}"),
             Value::Null,
@@ -350,7 +347,7 @@ mod tests {
         )));
         let (_, stored) = send(
             &restarted,
-            "admin",
+            Role::Admin,
             "GET",
             &format!("/workspace/vectors/reports/{repair_id}"),
             Value::Null,
@@ -405,7 +402,7 @@ mod tests {
         let id = start(&router, "verify", Value::Null).await;
         let (status, pending) = send(
             &router,
-            "admin",
+            Role::Admin,
             "GET",
             &format!("/workspace/vectors/reports/{id}"),
             Value::Null,
@@ -415,7 +412,7 @@ mod tests {
         assert!(pending["report"].is_null());
         let (status, _) = send(
             &router,
-            "admin",
+            Role::Admin,
             "POST",
             "/workspace/vectors/verify",
             Value::Null,
@@ -424,7 +421,7 @@ mod tests {
         assert_eq!(status, StatusCode::CONFLICT);
         let (status, _) = send(
             &router,
-            "admin",
+            Role::Admin,
             "POST",
             &format!("/workspace/jobs/{id}/stop"),
             Value::Null,
@@ -435,7 +432,7 @@ mod tests {
         assert_eq!(finished(&ctx, &id).await.outcome, Some(Outcome::Cancelled));
         let (status, _) = send(
             &router,
-            "admin",
+            Role::Admin,
             "GET",
             &format!("/workspace/vectors/reports/{id}"),
             Value::Null,
@@ -462,7 +459,7 @@ mod tests {
         ] {
             let (status, _) = send(
                 &router,
-                "user",
+                Role::User,
                 method,
                 &format!("/workspace/vectors/{path}"),
                 json!({ "report_id": "vectors-verify-1" }),
@@ -474,8 +471,7 @@ mod tests {
             .clone()
             .oneshot(
                 Request::post("/workspace/vectors/verify")
-                    .header("x-centinel-secret", "test-secret")
-                    .header("x-centinel-role", "admin")
+                    .extension(Role::Admin)
                     .header("host", "127.0.0.1:8787")
                     .header("origin", "https://other.example")
                     .body(Body::empty())
@@ -487,7 +483,7 @@ mod tests {
         for id in ["..", "vectors-verify-1/../../centinel.db", "run-1"] {
             let (status, _) = send(
                 &router,
-                "admin",
+                Role::Admin,
                 "POST",
                 "/workspace/vectors/repair",
                 json!({ "report_id": id }),
@@ -497,7 +493,7 @@ mod tests {
         }
         let (status, _) = send(
             &router,
-            "admin",
+            Role::Admin,
             "GET",
             "/workspace/vectors/reports/..%2F..%2Fcentinel.db",
             Value::Null,
@@ -506,7 +502,7 @@ mod tests {
         assert_eq!(status, StatusCode::NOT_FOUND);
         let (status, _) = send(
             &router,
-            "admin",
+            Role::Admin,
             "POST",
             "/workspace/vectors/repair",
             json!({ "report_id": "vectors-verify-1", "fragments": [0] }),
@@ -532,7 +528,7 @@ mod tests {
         .unwrap();
         let (status, _) = send(
             &router,
-            "admin",
+            Role::Admin,
             "POST",
             "/workspace/vectors/verify",
             Value::Null,
@@ -552,7 +548,7 @@ mod tests {
         );
         let (status, _) = send(
             &router,
-            "admin",
+            Role::Admin,
             "POST",
             "/workspace/vectors/embed",
             json!({ "report_id": id }),

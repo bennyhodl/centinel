@@ -94,7 +94,7 @@ export function attachQueryPersistence(queryClient: QueryClient): void {
     })
   }
 
-  // Hydrate immediately if the gateway already seeded `['account']` in the shell.
+  // Hydrate immediately if the server already seeded `['account']` in the shell.
   const initialAccount = currentAccountId(queryClient)
   if (initialAccount) hydrateForAccount(initialAccount)
 
